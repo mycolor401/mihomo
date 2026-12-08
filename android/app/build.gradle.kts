@@ -10,19 +10,14 @@ val hasKeystore = keystorePath != null && file(keystorePath).exists()
 
 android {
     namespace = "dev.jishu.mihomo"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "dev.jishu.mihomo"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 37
         versionCode = (project.findProperty("appVersionCode") ?: "1").toString().toInt()
         versionName = (project.findProperty("appVersionName") ?: "1.0.0").toString()
-
-        // 双架构：arm64 为主，armv7 兼容老旧设备
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-        }
     }
 
     if (hasKeystore) {
@@ -33,6 +28,21 @@ android {
                 keyAlias = (project.findProperty("keyAlias") ?: "mihomo").toString()
                 keyPassword = (project.findProperty("keyPassword") ?: "mihomo").toString()
             }
+        }
+    }
+
+    /**
+     * 体积优化的主要手段：
+     *  1. 按 ABI 拆包 —— 单包只带一个架构的 Go 核心
+     *  2. so 压缩存放 —— Go 的 .so 压缩率很高
+     *  3. R8 + 资源收缩
+     */
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 
@@ -65,10 +75,15 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources.excludes += setOf(
             "/META-INF/{AL2.0,LGPL2.1}",
             "META-INF/INDEX.LIST",
             "META-INF/DEPENDENCIES",
+            "META-INF/*.kotlin_module",
+            "DebugProbesKt.bin",
         )
     }
 
@@ -78,7 +93,6 @@ android {
 }
 
 dependencies {
-    // 由 gomobile bind 生成的 mihomo 核心（本地 maven 仓库，CI 构建时填充）
     implementation("dev.jishu:mihomocore:1.0.0")
 
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
