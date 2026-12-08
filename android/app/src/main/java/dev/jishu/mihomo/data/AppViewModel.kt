@@ -24,11 +24,8 @@ import kotlinx.coroutines.withContext
 /**
  * 唯一的状态持有者：轮询核心 API、订阅核心日志流、执行用户动作。
  *
- * 流畅度相关的三条设计：
- *  1. 流量/连接每 2s 拉一次；代理拓扑（可能几百个节点）降频到每 6s 一次，
- *     用户手动操作后再强制刷新；
- *  2. 状态更新做相等判断，数据没变就不发射，避免无谓重组；
- *  3. 解析放在 Dispatchers.IO，主线程只负责重组。
+ * 内核是“常驻”的：App 一启动就以无 TUN 模式装载配置，所以没连 VPN 也能看节点、测速；
+ * 点连接时再用真实 fd 重载成 TUN 模式，断开时降级回无 TUN，而不是把内核关掉。
  */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -58,15 +55,53 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val autoUpdate: Boolean get() = prefs.autoUpdate
     val dynamicColor: Boolean get() = prefs.dynamicColor
 
-    /** 轮询计数：用来把代理拓扑降到低频拉取。 */
     private var tick = 0
 
     init {
         _profiles.value = store.profiles()
         _activeProfileId.value = prefs.activeProfileId
+        viewModelScope.launch { preloadCore() }
         viewModelScope.launch { pollLoop() }
         viewModelScope.launch { logLoop() }
         viewModelScope.launch { autoUpdateIfNeeded() }
+    }
+
+    /* ---------- 内核装载 ---------- */
+
+    /** 启动即装载内核（无 TUN）：代理页/连接页立刻有数据，不必先连 VPN。 */
+    private suspend fun preloadCore() = withContext(Dispatchers.IO) {
+        if (MihomoVpnService.active || Core.loaded) return@withContext
+        runCatching {
+            val config = store.ensureRuntimeConfig()
+            Core.init(MihomoVpnService.homeDirOf(getApplication()))
+            Core.load(
+                config.absolutePath,
+                0,
+                prefs.tunStack,
+                prefs.mtu,
+                prefs.secret,
+                prefs.splitMode,
+                prefs.splitPackages,
+            )
+        }
+    }
+
+    /** 把当前运行配置重载为无 TUN 模式（切订阅后、断开后都会用到）。 */
+    private suspend fun reloadWithoutTun() = withContext(Dispatchers.IO) {
+        if (MihomoVpnService.active) return@withContext
+        runCatching {
+            val config = store.ensureRuntimeConfig()
+            Core.init(MihomoVpnService.homeDirOf(getApplication()))
+            Core.load(
+                config.absolutePath,
+                0,
+                prefs.tunStack,
+                prefs.mtu,
+                prefs.secret,
+                prefs.splitMode,
+                prefs.splitPackages,
+            )
+        }.onFailure { t -> _state.update { s -> s.copy(lastError = t.message) } }
     }
 
     /* ---------- 轮询 ---------- */
@@ -82,17 +117,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { refresh(forceProxies = true) }
     }
 
-    /**
-     * 拉一次状态。forceProxies=true 时必然刷新代理拓扑（用户刚切过节点/测过速）。
-     * 一次 /connections 同时喂：累计流量、连接数、连接列表。
-     */
     suspend fun refresh(forceProxies: Boolean = false) = withContext(Dispatchers.IO) {
-        val running = MihomoVpnService.active
+        val vpnUp = MihomoVpnService.active
+        val coreUp = vpnUp || Core.loaded
         val err = MihomoVpnService.lastError
-        if (!running) {
+
+        if (!coreUp) {
             _state.update { prev ->
-                if (!prev.running && prev.lastError == err) prev
-                else prev.copy(running = false, ready = true, lastError = err)
+                if (!prev.running && !prev.coreUp && prev.lastError == err) prev
+                else prev.copy(running = false, coreUp = false, ready = true, lastError = err)
             }
             if (_connections.value.isNotEmpty()) _connections.value = emptyList()
             return@withContext
@@ -113,7 +146,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _connections.value = parseConnections(connRoot)
 
         val next = _state.value.copy(
-            running = true,
+            running = vpnUp,
+            coreUp = true,
             ready = true,
             mode = mode,
             groups = groups,
@@ -122,15 +156,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             lastError = err,
             startedAt = prefs.lastStartAt,
         )
-        // 数据没变就不发射，省掉一次全屏重组
         _state.update { prev -> if (prev == next) prev else next }
     }
 
     /* ---------- 日志 ---------- */
 
     private suspend fun logLoop() {
-        state.map { it.running }.distinctUntilChanged().collectLatest { running ->
-            if (!running) return@collectLatest
+        state.map { it.coreUp }.distinctUntilChanged().collectLatest { up ->
+            if (!up) return@collectLatest
             api.logs(prefs.logLevelApi).collect { line ->
                 _logs.update { list ->
                     if (list.size >= MAX_LOGS) (listOf(line) + list.take(MAX_LOGS - 1)) else (listOf(line) + list)
@@ -159,15 +192,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /* ---------- 测速 ---------- */
+
     fun testGroup(group: ProxyGroup) {
         viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(busy = true) }
-            group.items.map { item ->
-                async {
-                    if (item.type in NO_DELAY_TYPES) return@async
-                    api.call("/proxies/${urlPathEncode(item.name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
-                }
-            }.awaitAll()
+            group.items
+                .filterNot { it.type in NO_DELAY_TYPES || it.type in GROUP_TYPES }
+                .map { item -> async { pingNode(item.name) } }
+                .awaitAll()
+            refresh(forceProxies = true)
+            _state.update { it.copy(busy = false) }
+        }
+    }
+
+    /** 全量测速：所有组里的真实节点去重后分批并发测一遍。 */
+    fun testAll() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val nodes = _state.value.groups
+                .flatMap { it.items }
+                .filterNot { it.type in NO_DELAY_TYPES || it.type in GROUP_TYPES }
+                .distinctBy { it.name }
+            if (nodes.isEmpty()) return@launch
+
+            _state.update { it.copy(busy = true) }
+            nodes.chunked(TEST_CONCURRENCY).forEach { chunk ->
+                chunk.map { item -> async { pingNode(item.name) } }.awaitAll()
+            }
             refresh(forceProxies = true)
             _state.update { it.copy(busy = false) }
         }
@@ -175,9 +226,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun testNode(name: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            api.call("/proxies/${urlPathEncode(name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
+            pingNode(name)
             refresh(forceProxies = true)
         }
+    }
+
+    private suspend fun pingNode(name: String) = withContext(Dispatchers.IO) {
+        api.call("/proxies/${urlPathEncode(name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
+        Unit
     }
 
     /* ---------- 连接 ---------- */
@@ -257,7 +313,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         prefs.activeProfileId = id
         _activeProfileId.value = id
-        if (MihomoVpnService.active) restart()
+
+        // 连着呢就重启成 TUN；没连就重载成无 TUN —— 两种情况都立刻能看到新节点
+        if (MihomoVpnService.active) restart() else reloadWithoutTun()
+        refresh(forceProxies = true)
     }
 
     fun deleteProfile(id: String) {
@@ -299,14 +358,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setTunStack(stack: String) {
         if (prefs.tunStack == stack) return
         prefs.tunStack = stack
-        if (MihomoVpnService.active) restart()
+        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
     }
 
     fun setMtu(value: Int) {
         if (value !in 1280..16000) return
         if (prefs.mtu == value) return
         prefs.mtu = value
-        if (MihomoVpnService.active) restart()
+        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
     }
 
     fun setLogLevel(level: Int) {
@@ -334,12 +393,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val POLL_INTERVAL = 2000L
-        /** 每 3 次轮询（约 6s）才重建一次代理拓扑 */
         private const val PROXY_EVERY = 3
         private const val MAX_LOGS = 200
+        private const val TEST_CONCURRENCY = 8
         private const val TEST_URL = "http://www.gstatic.com/generate_204"
         private const val AUTO_UPDATE_INTERVAL = 6 * 60 * 60 * 1000L
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")
+        private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")
         private val LOG_LEVEL_NAMES = listOf("silent", "error", "warning", "info", "debug", "verbose")
     }
 }
