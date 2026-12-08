@@ -190,7 +190,8 @@ private fun PowerDial(running: Boolean, onToggle: () -> Unit) {
                         useCenter = false,
                         topLeft = Offset(stroke / 2, stroke / 2),
                         size = Size(canvasSize.width - stroke, canvasSize.height - stroke),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round, alpha = glow),
+                        style = Stroke(width = stroke, cap = StrokeCap.Round),
+                        alpha = glow,
                     )
                 }
             }

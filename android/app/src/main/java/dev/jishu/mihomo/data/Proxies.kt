@@ -1,6 +1,7 @@
 package dev.jishu.mihomo.data
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -73,6 +74,10 @@ internal fun JsonObject?.bool(key: String): Boolean? =
 
 internal fun JsonObject?.obj(key: String): JsonObject? =
     runCatching { this?.get(key)?.jsonObject }.getOrNull()
+
+/** 整个 JSON 元素当对象用（API 返回值本身就是一个对象时）。 */
+internal fun JsonElement?.obj(): JsonObject? =
+    runCatching { this?.jsonObject }.getOrNull()
 
 internal fun JsonObject?.arr(key: String): JsonArray? =
     runCatching { this?.get(key)?.jsonArray }.getOrNull()
