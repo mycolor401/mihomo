@@ -21,10 +21,10 @@ concurrency:
   group: android-build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  STEPLOG: /tmp/steps.log
+
 jobs:
-  # ---------------------------------------------------------------
-  # 构建前闸门：Go 侧静态检查 + 单测。
-  # ---------------------------------------------------------------
   verify:
     name: Verify (go vet + go test)
     runs-on: ubuntu-latest
@@ -42,13 +42,19 @@ jobs:
           cache: true
 
       - name: go vet
-        run: go vet ./mobile/... 2>&1 | tee /tmp/vet.log
+        run: |
+          echo "STEP go-vet $(date -u +%T)" >> $STEPLOG
+          go vet ./mobile/... 2>&1 | tee /tmp/vet.log
 
       - name: go test (绑定层)
-        run: go test -count=1 -v ./mobile/... 2>&1 | tee /tmp/gotest.log
+        run: |
+          echo "STEP go-test $(date -u +%T)" >> $STEPLOG
+          go test -count=1 -v ./mobile/... 2>&1 | tee /tmp/gotest.log
 
-      - name: go build (整包编译，抓断链)
-        run: go build ./... 2>&1 | tee /tmp/gobuild.log
+      - name: go build (整包编译)
+        run: |
+          echo "STEP go-build $(date -u +%T)" >> $STEPLOG
+          go build ./... 2>&1 | tee /tmp/gobuild.log
 
       - name: Publish failure log
         if: failure()
@@ -57,9 +63,14 @@ jobs:
           mkdir -p ci-logs
           {
             echo "# verify 失败 @ $(date -u +%FT%TZ)"
-            echo "commit: $GITHUB_SHA"
-            echo "go: $(go version 2>&1)"
-            echo "runner: $RUNNER_OS $RUNNER_ARCH"
+            echo ""
+            echo "- commit: $GITHUB_SHA"
+            echo "- go: $(go version 2>&1)"
+            echo ""
+            echo "## 步骤轨迹"
+            echo '```'
+            cat $STEPLOG 2>/dev/null || echo "(无)"
+            echo '```'
             for f in /tmp/vet.log /tmp/gotest.log /tmp/gobuild.log; do
               [ -f "$f" ] || continue
               echo ""
@@ -75,9 +86,6 @@ jobs:
           git commit -m "ci: verify failure log [skip ci]" || true
           git push || true
 
-  # ---------------------------------------------------------------
-  # 构建：bind 核心 AAR → Kotlin 编译+单测 → release APK → 产物校验
-  # ---------------------------------------------------------------
   build:
     name: Build (arm64-v8a)
     needs: verify
@@ -101,43 +109,57 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Locate / install NDK
+      # 不引入 android-actions/setup-android：runner 镜像本身就带完整 SDK
+      # （platforms / build-tools / ndk），额外安装反而多一个失败点。
+      - name: Android SDK (复用 runner 镜像)
         run: |
-          set -o pipefail
+          echo "STEP sdk-env $(date -u +%T)" >> $STEPLOG
+          SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           {
-            echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-            echo "ANDROID_HOME=$ANDROID_HOME"
-            echo "--- sdk 目录 ---"
-            ls "$ANDROID_SDK_ROOT" 2>/dev/null || echo "(无法列出)"
-            echo "--- 已装 NDK ---"
-            ls "$ANDROID_SDK_ROOT/ndk" 2>/dev/null || echo "(无 ndk 目录)"
-            echo "--- 已装 build-tools ---"
-            ls "$ANDROID_SDK_ROOT/build-tools" 2>/dev/null || echo "(无)"
-          } | tee /tmp/ndk-probe.log
+            echo "SDK=$SDK"
+            echo "--- 顶层 ---"; ls "$SDK" 2>/dev/null || echo "(无)"
+            echo "--- platforms ---"; ls "$SDK/platforms" 2>/dev/null || echo "(无)"
+            echo "--- build-tools ---"; ls "$SDK/build-tools" 2>/dev/null || echo "(无)"
+            echo "--- ndk ---"; ls "$SDK/ndk" 2>/dev/null || echo "(无)"
+          } | tee /tmp/sdk-probe.log
 
-          NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          NEED=""
+          [ -d "$SDK/platforms/android-35" ] || NEED="$NEED platforms;android-35"
+          [ -n "$(ls -d "$SDK"/build-tools/* 2>/dev/null)" ] || NEED="$NEED build-tools;35.0.0"
+          if [ -n "$NEED" ]; then
+            echo "补装:$NEED"
+            printf 'y\n%.0s' $(seq 1 60) | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" $NEED 2>&1 | tee -a /tmp/sdk-probe.log || true
+          fi
+
+      - name: Locate NDK
+        run: |
+          echo "STEP ndk $(date -u +%T)" >> $STEPLOG
+          set -o pipefail
+          SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
 
           if [ -z "$NDK_DIR" ]; then
-            echo "未预装 NDK，尝试安装 r27 ..."
-            printf 'y\n%.0s' $(seq 1 60) | sdkmanager --licenses >/dev/null 2>&1 || true
-            sdkmanager --install "ndk;27.0.12077973" 2>&1 | tee /tmp/ndk-install.log || true
-            NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+            echo "未预装 NDK，安装 ..."
+            printf 'y\n%.0s' $(seq 1 60) | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.3.13750724" 2>&1 | tee /tmp/ndk-install.log || true
+            NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
           fi
 
           if [ -z "$NDK_DIR" ]; then
-            echo "NDK 不可用"
-            exit 1
+            echo "NDK 不可用"; exit 1
           fi
 
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$NDK_DIR" >> "$GITHUB_ENV"
           echo "using NDK: $NDK_DIR"
+          ls "$NDK_DIR/toolchains/llvm/prebuilt" || true
 
       - name: Install gomobile
         run: |
+          echo "STEP gomobile-install $(date -u +%T)" >> $STEPLOG
           set -o pipefail
           go install golang.org/x/mobile/cmd/gomobile@latest 2>&1 | tee /tmp/gomobile-install.log
           go install golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee -a /tmp/gomobile-install.log
@@ -147,6 +169,7 @@ jobs:
 
       - name: Build core AAR (gomobile bind)
         run: |
+          echo "STEP bind $(date -u +%T)" >> $STEPLOG
           set -o pipefail
           mkdir -p android/local-repo/dev/jishu/mihomocore/1.0.0
           "$(go env GOPATH)/bin/gomobile" bind \
@@ -163,6 +186,7 @@ jobs:
 
       - name: Kotlin 编译 + JVM 单测
         run: |
+          echo "STEP unit-test $(date -u +%T)" >> $STEPLOG
           set -o pipefail
           gradle -p android --no-daemon testDebugUnitTest 2>&1 | tee /tmp/test.log
 
@@ -178,6 +202,7 @@ jobs:
       - name: Prepare signing config
         id: signing
         run: |
+          echo "STEP keystore $(date -u +%T)" >> $STEPLOG
           set -e
           if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/ci-release.jks
@@ -193,6 +218,7 @@ jobs:
 
       - name: Build release APK
         run: |
+          echo "STEP assemble $(date -u +%T)" >> $STEPLOG
           set -o pipefail
           gradle -p android --no-daemon assembleRelease \
             -PkeystorePath="$(pwd)/android/ci-release.jks" \
@@ -204,6 +230,7 @@ jobs:
 
       - name: Verify APK (签名 / 包名 / VPN 声明 / ABI)
         run: |
+          echo "STEP verify-apk $(date -u +%T)" >> $STEPLOG
           set -e
           BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)
           APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
@@ -247,7 +274,6 @@ jobs:
           path: android/ci-release.jks
           retention-days: 30
 
-      # 失败时把各步骤日志落成仓库文件（ci-logs/ 不在触发 paths 里，不会自激）
       - name: Publish failure log
         if: failure()
         continue-on-error: true
@@ -259,9 +285,14 @@ jobs:
             echo "- commit: $GITHUB_SHA"
             echo "- run: $GITHUB_RUN_ID"
             echo "- go: $(go version 2>&1)"
-            echo "- sdk: $ANDROID_SDK_ROOT"
+            echo "- sdk: ${ANDROID_SDK_ROOT:-未设置}"
             echo "- ndk: ${ANDROID_NDK_HOME:-未设置}"
-            for f in /tmp/ndk-probe.log /tmp/ndk-install.log /tmp/gomobile-install.log /tmp/bind.log /tmp/test.log /tmp/gradle.log; do
+            echo ""
+            echo "## 步骤轨迹（最后一行 = 卡住的位置）"
+            echo '```'
+            cat $STEPLOG 2>/dev/null || echo "(无)"
+            echo '```'
+            for f in /tmp/sdk-probe.log /tmp/ndk-install.log /tmp/gomobile-install.log /tmp/bind.log /tmp/test.log /tmp/gradle.log; do
               [ -f "$f" ] || continue
               echo ""
               echo "## $f"
