@@ -152,8 +152,8 @@ jobs:
           go install golang.org/x/mobile/cmd/gomobile@latest 2>&1 | tee /tmp/gomobile-install.log
           go install golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee -a /tmp/gomobile-install.log
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          # -s -w 去符号表、-trimpath 去本机路径：纯体积收益，不影响运行
-          go env -w GOFLAGS="-mod=mod -ldflags=-s -w -trimpath"
+          # GOFLAGS 按空格切分，带空格的 -ldflags=-s -w 会被拆坏，只放合法 build flag
+          go env -w GOFLAGS="-mod=mod -trimpath"
 
       - name: Register x/mobile as tool dependency
         run: |
@@ -167,7 +167,7 @@ jobs:
           echo "STEP bind $(date -u +%T)" >> $STEPLOG
           set -o pipefail
           mkdir -p android/local-repo/dev/jishu/mihomocore/1.0.0
-          "$(go env GOPATH)/bin/gomobile" bind \
+          gomobile bind \
             -target="$ABIS" \
             -androidapi 21 \
             -o android/local-repo/dev/jishu/mihomocore/1.0.0/mihomocore-1.0.0.aar \
@@ -306,9 +306,9 @@ jobs:
             固定 keystore，同名包可直接覆盖升级。
 
             ### 这一版的变化
-            - **体积**：ABI 拆包 + so 压缩 + 去符号表，单包体积大幅下降
+            - **体积**：ABI 拆包 + so 压缩，单包体积大幅下降
             - **主题**：跟随系统深浅色，Android 12+ 支持 Material You 壁纸取色（可在配置页关掉换回青蓝品牌色）
-            - **观感**：卡片描边、按钮投影、更细腻的渐变层
+            - **流畅度**：代理页摊平成单列表懒加载、轮询降频与状态去抖、应用图标行内加载
 
             ### 功能
             - **概览**：电源环开关、上下行与连接数、规则/全局/直连切换
