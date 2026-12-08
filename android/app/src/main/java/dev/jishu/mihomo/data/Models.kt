@@ -51,6 +51,18 @@ data class Traffic(
     val connections: Int = 0,
 )
 
+/** 一条活动连接，来自 /connections。 */
+data class ConnectionItem(
+    val id: String,
+    val host: String,
+    val destination: String,
+    val network: String,
+    val chains: List<String>,
+    val rule: String,
+    val upload: Long,
+    val download: Long,
+)
+
 data class UiState(
     val running: Boolean = false,
     val ready: Boolean = false,

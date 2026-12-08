@@ -50,6 +50,16 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_SPLIT_PKGS, "") ?: ""
         set(value) = sp.edit().putString(KEY_SPLIT_PKGS, value).apply()
 
+    /** 订阅自动更新开关 */
+    var autoUpdate: Boolean
+        get() = sp.getBoolean(KEY_AUTO_UPDATE, true)
+        set(value) = sp.edit().putBoolean(KEY_AUTO_UPDATE, value).apply()
+
+    /** 上次成功更新订阅的时间戳 */
+    var lastUpdateAt: Long
+        get() = sp.getLong(KEY_LAST_UPDATE, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_UPDATE, value).apply()
+
     val secret: String
         get() = sp.getString(KEY_SECRET, null) ?: ensureSecret()
 
@@ -75,5 +85,7 @@ class Prefs(context: Context) {
         private const val KEY_LAST_START = "last_start_at"
         private const val KEY_SPLIT_MODE = "split_mode"
         private const val KEY_SPLIT_PKGS = "split_packages"
+        private const val KEY_AUTO_UPDATE = "auto_update"
+        private const val KEY_LAST_UPDATE = "last_update_at"
     }
 }

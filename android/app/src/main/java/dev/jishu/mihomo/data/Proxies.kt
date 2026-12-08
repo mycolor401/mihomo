@@ -58,6 +58,40 @@ internal fun parseTraffic(conn: JsonObject?): Traffic = Traffic(
     connections = conn.arr("connections")?.let { (it as JsonArray).size } ?: 0,
 )
 
+/**
+ * 解析 /connections 的连接明细。
+ *
+ * 元数据里 host 可能为空（纯 IP 连接），此时退回 destinationIP:port 展示；
+ * chains 是命中链路（从规则到出口的策略组/节点）。
+ */
+internal fun parseConnections(root: JsonObject?): List<ConnectionItem> {
+    val arr = root.arr("connections") ?: return emptyList()
+
+    return arr.mapNotNull { el ->
+        val o = runCatching { el as JsonObject }.getOrNull() ?: return@mapNotNull null
+        val id = o.str("id") ?: return@mapNotNull null
+        val md = o.obj("metadata")
+
+        val host = md.str("host") ?: ""
+        val ip = md.str("destinationIP") ?: ""
+        val port = md.str("destinationPort") ?: ""
+        val endpoint = if (ip.isEmpty()) "" else if (port.isEmpty()) ip else "$ip:$port"
+
+        ConnectionItem(
+            id = id,
+            host = host.ifBlank { endpoint.ifBlank { "未知目标" } },
+            destination = if (host.isNotBlank() && endpoint.isNotBlank()) endpoint else "",
+            network = md.str("network") ?: "",
+            chains = o.arr("chains")?.mapNotNull { c -> runCatching { c.toString().trim('"') }.getOrNull() }
+                ?: emptyList(),
+            rule = listOfNotNull(o.str("rule"), o.str("rulePayload").takeIf { !it.isNullOrBlank() })
+                .joinToString(" "),
+            upload = o.long("upload") ?: 0L,
+            download = o.long("download") ?: 0L,
+        )
+    }
+}
+
 /* ---------- JSON 解析辅助（JSON null / 缺字段都返回 null，不抛异常） ---------- */
 
 internal fun JsonObject?.str(key: String): String? =

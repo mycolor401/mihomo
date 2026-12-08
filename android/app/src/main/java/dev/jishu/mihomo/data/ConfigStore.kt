@@ -41,15 +41,32 @@ class ConfigStore(private val context: Context) {
     }
 
     fun importFromUrl(url: String, name: String? = null): ProfileMeta {
-        val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        val body = http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("订阅下载失败：HTTP ${resp.code}")
-            resp.body?.string() ?: error("订阅内容为空")
-        }
+        val body = download(url)
         val meta = importFromText(body, name ?: url.substringAfterLast('/').ifBlank { "订阅" })
             .copy(source = "url", url = url)
         saveProfiles(profiles().map { if (it.id == meta.id) meta else it })
         return meta
+    }
+
+    /** 重新下载已有订阅并覆盖本地文件（自动更新与手动刷新共用）。 */
+    fun refreshProfile(id: String): ProfileMeta {
+        val meta = profiles().firstOrNull { it.id == id } ?: error("配置不存在")
+        if (meta.url.isBlank()) error("该配置不是订阅，无法刷新")
+
+        val file = File(profileDir, "$id.yaml")
+        file.writeText(download(meta.url))
+
+        val updated = meta.copy(updatedAt = System.currentTimeMillis(), sizeBytes = file.length())
+        saveProfiles(profiles().map { if (it.id == id) updated else it })
+        return updated
+    }
+
+    private fun download(url: String): String {
+        val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        return http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("订阅下载失败：HTTP ${resp.code}")
+            resp.body?.string() ?: error("订阅内容为空")
+        }
     }
 
     fun importFromText(text: String, name: String): ProfileMeta {
