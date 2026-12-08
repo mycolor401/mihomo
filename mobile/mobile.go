@@ -5,12 +5,11 @@
 //   - 核心不申请网络、不改系统路由，只在给定的 fd 上收发流量（sing-tun 直接接管）；
 //   - 所有业务数据（节点 / 延迟 / 流量 / 日志 / 模式）走核心内置的 RESTful API，
 //     UI 通过 127.0.0.1:9090 访问，不做 JNI 级数据交互。
-//
-// 因此这里只暴露生命周期与配置装载，保持绑定面极小，升级核心时几乎不需要改动。
 package mihomo
 
 import (
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/metacubex/mihomo/common/yaml"
@@ -21,6 +20,13 @@ import (
 
 // DefaultController 是内嵌 RESTful API 的监听地址，固定回环，安全由 secret 保证。
 const DefaultController = "127.0.0.1:9090"
+
+// 分流的三种形态，与 App 侧选项一致。
+const (
+	SplitOff     = "off"     // 全量代理，不看包名
+	SplitInclude = "include" // 只代理选中的应用
+	SplitExclude = "exclude" // 排除选中的应用，其余走代理
+)
 
 var (
 	mu      sync.Mutex
@@ -64,12 +70,14 @@ func TestConfig(configPath string) error {
 
 // Load 装载配置并启动核心。
 //
-// configPath  App 侧准备好的 base 配置（订阅内容即可，无需自己写 tun 段）
-// tunFd       VpnService 建立 TUN 后拿到的 fd；<=0 表示不启用 TUN（纯本机代理）
+// configPath  App 侧准备好的 base 配置
+// tunFd       VpnService 建立 TUN 后拿到的 fd；<=0 表示不启用 TUN
 // stack       TUN 栈：gvisor / system / mixed
 // mtu         TUN 的 MTU
-// secret      RESTful API 的访问密钥，由 App 生成
-func Load(configPath string, tunFd int32, stack string, mtu int32, secret string) error {
+// secret      RESTful API 访问密钥
+// splitMode   off / include / exclude
+// packages    参与分流的包名，逗号分隔（gomobile 不支持 slice 参数）
+func Load(configPath string, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string) error {
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -78,7 +86,7 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 		return err
 	}
 
-	out, err := buildConfig(raw, tunFd, stack, mtu, secret)
+	out, err := buildConfig(raw, tunFd, stack, mtu, secret, splitMode, packages)
 	if err != nil {
 		return err
 	}
@@ -90,18 +98,38 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 
 	executor.ApplyConfig(cfg, true)
 	started = true
-	log.Infoln("[APP] mihomo loaded: tunFd=%d stack=%s mtu=%d", tunFd, stack, mtu)
+	log.Infoln("[APP] mihomo loaded: tunFd=%d stack=%s mtu=%d split=%s(%d pkgs)",
+		tunFd, stack, mtu, splitMode, len(splitPackages(packages)))
 	return nil
+}
+
+// splitPackages 把逗号分隔的包名整理成去空、去重的切片。
+func splitPackages(packages string) []string {
+	out := make([]string, 0, 8)
+	seen := make(map[string]struct{}, 8)
+	for _, p := range strings.Split(packages, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	return out
 }
 
 // buildConfig 把 App 侧的原始配置与运行时参数合成最终配置。
 //
-// 纯函数，不碰文件系统、不启动任何东西 —— 单测直接打这里（见 mobile_test.go）。
-// 三条不可被用户配置覆盖的约束：
-//  1. external-controller 必须是回环地址，否则内嵌 API 会暴露到局域网；
+// 纯函数，不碰文件系统、不启动任何东西 —— 单测直接打这里。
+// 四条不可被用户配置覆盖的约束：
+//  1. external-controller 必须是回环地址；
 //  2. TUN 接管的是 App 给的 fd，auto-route / auto-detect-interface 必须关；
-//  3. TUN 模式下必须有 DNS 配置，否则 53 端口被 hijack 后无解析器可用。
-func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string) ([]byte, error) {
+//  3. TUN 模式下必须有 DNS，否则 53 被 hijack 后无解析器；
+//  4. 分流名单只能来自 App 的 UI，配置里的同名项一律覆盖。
+func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, err
@@ -131,7 +159,7 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 		if stackName == "" {
 			stackName = "mixed"
 		}
-		doc["tun"] = map[string]any{
+		tun := map[string]any{
 			"enable":                   true,
 			"stack":                    stackName,
 			"file-descriptor":          int(tunFd),
@@ -142,6 +170,18 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 			"strict-route":             false,
 			"endpoint-independent-nat": true,
 		}
+
+		// 按应用分流：两条通道互斥，名单来自 UI
+		pkgs := splitPackages(packages)
+		if len(pkgs) > 0 {
+			switch strings.ToLower(strings.TrimSpace(splitMode)) {
+			case SplitInclude:
+				tun["include-package"] = pkgs
+			case SplitExclude:
+				tun["exclude-package"] = pkgs
+			}
+		}
+		doc["tun"] = tun
 
 		if _, ok := doc["dns"]; !ok {
 			doc["dns"] = map[string]any{

@@ -16,17 +16,22 @@ func mustParse(t *testing.T, out []byte) map[string]any {
 	return doc
 }
 
-func TestBuildConfigInjectsTunDescriptor(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 42, "gvisor", 8500, "s3cr3t")
-	if err != nil {
-		t.Fatalf("buildConfig: %v", err)
-	}
-	doc := mustParse(t, out)
-
+func tunOf(t *testing.T, doc map[string]any) map[string]any {
+	t.Helper()
 	tun, ok := doc["tun"].(map[string]any)
 	if !ok {
 		t.Fatal("缺少 tun 段")
 	}
+	return tun
+}
+
+func TestBuildConfigInjectsTunDescriptor(t *testing.T) {
+	out, err := buildConfig([]byte("proxies: []\n"), 42, "gvisor", 8500, "s3cr3t", SplitOff, "")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	tun := tunOf(t, mustParse(t, out))
+
 	if tun["enable"] != true {
 		t.Errorf("tun.enable 应为 true，实际 %v", tun["enable"])
 	}
@@ -39,7 +44,6 @@ func TestBuildConfigInjectsTunDescriptor(t *testing.T) {
 	if tun["mtu"] != 8500 {
 		t.Errorf("tun.mtu 应为 8500，实际 %v", tun["mtu"])
 	}
-	// 无 root 环境下改系统路由会失败，这两项必须是 false
 	if tun["auto-route"] != false {
 		t.Errorf("tun.auto-route 必须为 false，实际 %v", tun["auto-route"])
 	}
@@ -50,7 +54,7 @@ func TestBuildConfigInjectsTunDescriptor(t *testing.T) {
 
 func TestBuildConfigForcesLoopbackController(t *testing.T) {
 	raw := []byte("external-controller: 0.0.0.0:9090\nsecret: leaked\n")
-	out, err := buildConfig(raw, 0, "", 0, "")
+	out, err := buildConfig(raw, 0, "", 0, "", SplitOff, "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -65,7 +69,7 @@ func TestBuildConfigForcesLoopbackController(t *testing.T) {
 }
 
 func TestBuildConfigDefaults(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 0, "", 0, "abc")
+	out, err := buildConfig([]byte("proxies: []\n"), 0, "", 0, "abc", SplitOff, "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -80,9 +84,9 @@ func TestBuildConfigDefaults(t *testing.T) {
 	if doc["secret"] != "abc" {
 		t.Errorf("secret 应透传，实际 %v", doc["secret"])
 	}
-	tun, _ := doc["tun"].(map[string]any)
-	if tun == nil || tun["enable"] != false {
-		t.Errorf("无 fd 时 tun.enable 必须为 false，实际 %v", doc["tun"])
+	tun := tunOf(t, doc)
+	if tun["enable"] != false {
+		t.Errorf("无 fd 时 tun.enable 必须为 false，实际 %v", tun["enable"])
 	}
 	if _, ok := doc["dns"]; ok {
 		t.Error("未启用 TUN 时不应注入默认 dns")
@@ -90,13 +94,11 @@ func TestBuildConfigDefaults(t *testing.T) {
 }
 
 func TestBuildConfigInjectsDefaultDNS(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 7, "mixed", 9000, "")
+	out, err := buildConfig([]byte("proxies: []\n"), 7, "mixed", 9000, "", SplitOff, "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
-	doc := mustParse(t, out)
-
-	dns, ok := doc["dns"].(map[string]any)
+	dns, ok := mustParse(t, out)["dns"].(map[string]any)
 	if !ok {
 		t.Fatal("TUN 模式必须注入默认 dns")
 	}
@@ -110,50 +112,122 @@ func TestBuildConfigInjectsDefaultDNS(t *testing.T) {
 
 func TestBuildConfigKeepsUserDNS(t *testing.T) {
 	raw := []byte("dns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [1.1.1.1]\n")
-	out, err := buildConfig(raw, 9, "system", 1500, "")
+	out, err := buildConfig(raw, 9, "system", 1500, "", SplitOff, "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
-	doc := mustParse(t, out)
-
-	dns, _ := doc["dns"].(map[string]any)
+	dns, _ := mustParse(t, out)["dns"].(map[string]any)
 	if dns == nil || dns["enhanced-mode"] != "redir-host" {
-		t.Errorf("用户自定义 dns 不应被覆盖，实际 %v", doc["dns"])
+		t.Errorf("用户自定义 dns 不应被覆盖，实际 %v", dns)
 	}
 }
 
 func TestBuildConfigRejectsBrokenYAML(t *testing.T) {
-	_, err := buildConfig([]byte("proxies: [:::\n"), 0, "", 0, "")
-	if err == nil {
+	if _, err := buildConfig([]byte("proxies: [:::\n"), 0, "", 0, "", SplitOff, ""); err == nil {
 		t.Fatal("非法 YAML 应当报错")
 	}
 }
 
 func TestBuildConfigStackFallback(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 3, "", 9000, "")
+	out, err := buildConfig([]byte("proxies: []\n"), 3, "", 9000, "", SplitOff, "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
-	doc := mustParse(t, out)
-	tun, _ := doc["tun"].(map[string]any)
-	if tun["stack"] != "mixed" {
-		t.Errorf("空 stack 应回退到 mixed，实际 %v", tun["stack"])
+	if tunOf(t, mustParse(t, out))["stack"] != "mixed" {
+		t.Errorf("空 stack 应回退到 mixed")
 	}
 }
 
 func TestBuildConfigDNSHijackAlwaysAny53(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 11, "mixed", 9000, "")
+	out, err := buildConfig([]byte("proxies: []\n"), 11, "mixed", 9000, "", SplitOff, "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
-	doc := mustParse(t, out)
-	tun, _ := doc["tun"].(map[string]any)
-
-	hijack, ok := tun["dns-hijack"].([]any)
+	hijack, ok := tunOf(t, mustParse(t, out))["dns-hijack"].([]any)
 	if !ok || len(hijack) == 0 {
-		t.Fatalf("dns-hijack 缺失: %v", tun["dns-hijack"])
+		t.Fatalf("dns-hijack 缺失")
 	}
 	if !strings.Contains(hijack[0].(string), "53") {
 		t.Errorf("dns-hijack 必须指向 53 端口，实际 %v", hijack[0])
+	}
+}
+
+/* ---------------- 按应用分流 ---------------- */
+
+func TestBuildConfigIncludePackages(t *testing.T) {
+	out, err := buildConfig([]byte("proxies: []\n"), 5, "mixed", 9000, "", SplitInclude,
+		"com.tencent.mm, com.tencent.mobileqq")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	tun := tunOf(t, mustParse(t, out))
+
+	inc, ok := tun["include-package"].([]any)
+	if !ok || len(inc) != 2 {
+		t.Fatalf("include-package 注入错误: %v", tun["include-package"])
+	}
+	if inc[0] != "com.tencent.mm" || inc[1] != "com.tencent.mobileqq" {
+		t.Errorf("包名应去空格后原样注入，实际 %v", inc)
+	}
+	if _, exists := tun["exclude-package"]; exists {
+		t.Error("include 模式不应同时出现 exclude-package")
+	}
+}
+
+func TestBuildConfigExcludePackages(t *testing.T) {
+	out, err := buildConfig([]byte("proxies: []\n"), 5, "mixed", 9000, "", SplitExclude, "com.android.vending")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	tun := tunOf(t, mustParse(t, out))
+	exc, ok := tun["exclude-package"].([]any)
+	if !ok || len(exc) != 1 || exc[0] != "com.android.vending" {
+		t.Fatalf("exclude-package 注入错误: %v", tun["exclude-package"])
+	}
+}
+
+func TestBuildConfigSplitOffIgnoresPackages(t *testing.T) {
+	out, err := buildConfig([]byte("proxies: []\n"), 5, "mixed", 9000, "", SplitOff, "com.tencent.mm")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	tun := tunOf(t, mustParse(t, out))
+	if _, ok := tun["include-package"]; ok {
+		t.Error("off 模式不应注入 include-package")
+	}
+	if _, ok := tun["exclude-package"]; ok {
+		t.Error("off 模式不应注入 exclude-package")
+	}
+}
+
+func TestBuildConfigOverridesConfigPackages(t *testing.T) {
+	raw := []byte("tun:\n  include-package: [old.pkg]\n  exclude-package: [old2.pkg]\n")
+	out, err := buildConfig(raw, 5, "mixed", 9000, "", SplitExclude, "new.pkg")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	tun := tunOf(t, mustParse(t, out))
+	if _, ok := tun["include-package"]; ok {
+		t.Error("配置里的 include-package 应被清掉")
+	}
+	exc, _ := tun["exclude-package"].([]any)
+	if len(exc) != 1 || exc[0] != "new.pkg" {
+		t.Errorf("exclude-package 应为 UI 选择，实际 %v", tun["exclude-package"])
+	}
+}
+
+func TestSplitPackages(t *testing.T) {
+	cases := map[string]int{
+		"":                  0,
+		"  ":                0,
+		"a":                 1,
+		"a,b":               2,
+		" a , b ,,":         2,
+		"com.x,com.y,com.z": 3,
+	}
+	for in, want := range cases {
+		if got := len(splitPackages(in)); got != want {
+			t.Errorf("splitPackages(%q) = %d 项，期望 %d", in, got, want)
+		}
 	}
 }
