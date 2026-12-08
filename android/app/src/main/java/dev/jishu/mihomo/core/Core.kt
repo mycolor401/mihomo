@@ -6,8 +6,7 @@ import mihomo.Mihomo as Go
 /**
  * Go 内核（gomobile 绑定层）的唯一入口。
  *
- * 只有生命周期与配置装载走这里，节点 / 延迟 / 流量 / 日志一律走 RESTful API，
- * 这样内核升级时 Kotlin 侧几乎不用改。
+ * 只有生命周期与配置装载走这里，节点 / 延迟 / 流量 / 日志一律走 RESTful API。
  */
 object Core {
 
@@ -15,6 +14,11 @@ object Core {
 
     @Volatile
     private var inited = false
+
+    /** 内核是否已装载配置并在跑（不管有没有 TUN）。 */
+    @Volatile
+    var loaded = false
+        private set
 
     fun init(home: String) {
         if (inited) return
@@ -25,7 +29,11 @@ object Core {
 
     fun version(): String = runCatching { Go.version() }.getOrDefault("mihomo ?")
 
-    /** 装载配置；tunFd <= 0 表示不启用 TUN。 */
+    /**
+     * 装载配置。
+     * tunFd <= 0 时内核照常启动（REST API、规则、DNS 都在），只是不接管流量 ——
+     * 这样没连 VPN 也能看节点、测速。
+     */
     fun load(
         configPath: String,
         tunFd: Int,
@@ -36,10 +44,12 @@ object Core {
         packages: String,
     ) {
         Go.load(configPath, tunFd, stack, mtu, secret, splitMode, packages)
+        loaded = true
     }
 
     fun stop() {
         runCatching { Go.stop() }.onFailure { Log.w(TAG, "stop failed", it) }
+        loaded = false
     }
 
     fun setLogLevel(level: Int) {
