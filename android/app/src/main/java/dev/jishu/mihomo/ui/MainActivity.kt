@@ -11,13 +11,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import dev.jishu.mihomo.data.AppViewModel
+import dev.jishu.mihomo.data.Prefs
 import dev.jishu.mihomo.vpn.MihomoVpnService
 
 class MainActivity : ComponentActivity() {
 
     private val vm: AppViewModel by viewModels()
+    private val prefs by lazy { Prefs(this) }
 
     private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
@@ -32,16 +38,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // edge-to-edge 的图标颜色由系统深浅自动决定（SystemBarStyle.auto）
         enableEdgeToEdge()
+
         setContent {
-            MihomoTheme {
-                MihomoApp(vm = vm, onToggle = ::toggleVpn)
+            // 动态取色的开关状态需要能即时驱动重组，所以放在 Compose 侧持有
+            var dynamicColor by remember { mutableStateOf(prefs.dynamicColor) }
+
+            MihomoTheme(dynamicColor = dynamicColor) {
+                MihomoApp(
+                    vm = vm,
+                    onToggle = ::toggleVpn,
+                    onDynamicColorChange = { enabled ->
+                        dynamicColor = enabled
+                        prefs.dynamicColor = enabled
+                    },
+                )
             }
         }
+
         askNotificationPermission()
     }
 
-    /** 开关的统一入口：开启需要先拿到 VPN 授权，关闭直接发停止指令。 */
     private fun toggleVpn() {
         if (MihomoVpnService.active) {
             MihomoVpnService.stop(this)
