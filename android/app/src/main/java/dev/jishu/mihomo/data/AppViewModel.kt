@@ -232,6 +232,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         Core.setLogLevel(level)
     }
 
+    /* ---------- 按应用分流 ---------- */
+
+    val splitMode: String get() = prefs.splitMode
+    val splitPackages: String get() = prefs.splitPackages
+
+    /** 保存分流设置；隧道在跑就重启，让新名单立刻生效。 */
+    fun applySplit(mode: String, packages: Collection<String>) {
+        prefs.splitMode = mode
+        prefs.splitPackages = packages.joinToString(",")
+        if (MihomoVpnService.active) restart()
+    }
+
     fun onVpnDenied() {
         _state.update { it.copy(lastError = "VPN 授权被拒绝，无法建立 TUN") }
     }

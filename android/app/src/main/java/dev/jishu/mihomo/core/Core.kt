@@ -26,8 +26,16 @@ object Core {
     fun version(): String = runCatching { Go.version() }.getOrDefault("mihomo ?")
 
     /** 装载配置；tunFd <= 0 表示不启用 TUN。 */
-    fun load(configPath: String, tunFd: Int, stack: String, mtu: Int, secret: String) {
-        Go.load(configPath, tunFd, stack, mtu, secret)
+    fun load(
+        configPath: String,
+        tunFd: Int,
+        stack: String,
+        mtu: Int,
+        secret: String,
+        splitMode: String,
+        packages: String,
+    ) {
+        Go.load(configPath, tunFd, stack, mtu, secret, splitMode, packages)
     }
 
     fun stop() {

@@ -29,8 +29,7 @@ import kotlinx.coroutines.withContext
  * 职责边界：
  *   1. 用 VpnService.Builder 建立 TUN（地址、路由、DNS 全在这里定）；
  *   2. 把 TUN 的 fd 交给 Go 核心，核心只负责 fd 上的转发；
- *   3. 本 App 自身加进 disallowed 列表 —— 核心的出站 socket 与 UI 的本地 API
- *      请求都不会被自己的 TUN 捕获，天然避免环路（等价于逐 socket protect）。
+ *   3. 本 App 自身加进 disallowed 列表，避免自己的出站被自己的 TUN 抓回去。
  */
 class MihomoVpnService : VpnService() {
 
@@ -58,13 +57,22 @@ class MihomoVpnService : VpnService() {
             tun = pfd
 
             Core.init(MihomoApplication.instance.homeDir().absolutePath)
-            Core.load(config.absolutePath, pfd.fd, prefs.tunStack, prefs.mtu, prefs.secret)
+            Core.load(
+                config.absolutePath,
+                pfd.fd,
+                prefs.tunStack,
+                prefs.mtu,
+                prefs.secret,
+                prefs.splitMode,
+                prefs.splitPackages,
+            )
 
             active = true
             lastError = null
             prefs.lastStartAt = System.currentTimeMillis()
             notify("已连接")
-            Log.i(TAG, "tunnel up, fd=${pfd.fd}, stack=${prefs.tunStack}, mtu=${prefs.mtu}")
+            Log.i(TAG, "tunnel up, fd=${pfd.fd}, stack=${prefs.tunStack}, mtu=${prefs.mtu}, " +
+                "split=${prefs.splitMode}")
         } catch (t: Throwable) {
             Log.e(TAG, "tunnel start failed", t)
             lastError = t.message ?: t.javaClass.simpleName
