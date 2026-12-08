@@ -23,6 +23,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,8 +90,29 @@ fun SettingsScreen(
             if (profiles.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
                 HorizontalDivider(color = OutlineDim)
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("自动更新订阅", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "启动时若超过 6 小时则重新拉取",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = vm.autoUpdate,
+                        onCheckedChange = vm::setAutoUpdate,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Brand,
+                            checkedTrackColor = Color(0xFF13323A),
+                        ),
+                    )
+                }
                 profiles.forEach { profile ->
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = OutlineDim)
+                    Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -104,6 +127,14 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
                             )
+                        }
+                        if (profile.source == "url") {
+                            TextButton(
+                                onClick = { vm.refreshProfile(profile.id) },
+                                enabled = !state.busy,
+                            ) {
+                                Text("刷新", color = TextSecondary)
+                            }
                         }
                         TextButton(onClick = { vm.activateProfile(profile.id) }) {
                             Text(if (profile.id == activeProfileId) "重新应用" else "启用", color = Brand)
