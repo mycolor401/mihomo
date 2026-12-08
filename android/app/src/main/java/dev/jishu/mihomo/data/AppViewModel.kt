@@ -53,6 +53,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val mtu: Int get() = prefs.mtu
     val logLevel: Int get() = prefs.logLevel
     val autoUpdate: Boolean get() = prefs.autoUpdate
+    val dynamicColor: Boolean get() = prefs.dynamicColor
 
     init {
         _profiles.value = store.profiles()
@@ -250,7 +251,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 启动时按需刷新订阅（默认 6 小时过期），失败静默 —— 不能因为网络问题挡住开会话。 */
+    /** 启动时按需刷新订阅（默认 6 小时过期），失败静默。 */
     private suspend fun autoUpdateIfNeeded() {
         if (!prefs.autoUpdate) return
         val id = prefs.activeProfileId ?: return
@@ -300,7 +301,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val splitMode: String get() = prefs.splitMode
     val splitPackages: String get() = prefs.splitPackages
 
-    /** 保存分流设置；隧道在跑就重启，让新名单立刻生效。 */
     fun applySplit(mode: String, packages: Collection<String>) {
         prefs.splitMode = mode
         prefs.splitPackages = packages.joinToString(",")
