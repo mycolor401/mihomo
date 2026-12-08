@@ -22,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * VPN 前台服务：本 App 唯一“建网”的地方。
@@ -30,6 +31,9 @@ import kotlinx.coroutines.withContext
  *   1. 用 VpnService.Builder 建立 TUN（地址、路由、DNS 全在这里定）；
  *   2. 把 TUN 的 fd 交给 Go 核心，核心只负责 fd 上的转发；
  *   3. 本 App 自身加进 disallowed 列表，避免自己的出站被自己的 TUN 抓回去。
+ *
+ * 断开 ≠ 停内核：断开时降级成“无 TUN 模式”重载一次，
+ * 这样没连 VPN 也能在代理页看到节点、测速。
  */
 class MihomoVpnService : VpnService() {
 
@@ -56,7 +60,7 @@ class MihomoVpnService : VpnService() {
             pfd = buildTun(prefs.mtu)
             tun = pfd
 
-            Core.init(MihomoApplication.instance.homeDir().absolutePath)
+            Core.init(homeDirOf(this))
             Core.load(
                 config.absolutePath,
                 pfd.fd,
@@ -71,8 +75,7 @@ class MihomoVpnService : VpnService() {
             lastError = null
             prefs.lastStartAt = System.currentTimeMillis()
             notify("已连接")
-            Log.i(TAG, "tunnel up, fd=${pfd.fd}, stack=${prefs.tunStack}, mtu=${prefs.mtu}, " +
-                "split=${prefs.splitMode}")
+            Log.i(TAG, "tunnel up, fd=${pfd.fd}, stack=${prefs.tunStack}, mtu=${prefs.mtu}, split=${prefs.splitMode}")
         } catch (t: Throwable) {
             Log.e(TAG, "tunnel start failed", t)
             lastError = t.message ?: t.javaClass.simpleName
@@ -108,9 +111,29 @@ class MihomoVpnService : VpnService() {
 
     private suspend fun shutdown() {
         active = false
-        withContext(Dispatchers.IO) { runCatching { Core.stop() } }
         runCatching { tun?.close() }
         tun = null
+
+        // 关键：断开 VPN 不等于停内核，降级成无 TUN 模式重载一次
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val prefs = Prefs(this@MihomoVpnService)
+                val config = ConfigStore(this@MihomoVpnService).ensureRuntimeConfig()
+                Core.load(
+                    config.absolutePath,
+                    0,
+                    prefs.tunStack,
+                    prefs.mtu,
+                    prefs.secret,
+                    prefs.splitMode,
+                    prefs.splitPackages,
+                )
+            }.onFailure {
+                Log.w(TAG, "降级为无 TUN 模式失败，直接停内核", it)
+                runCatching { Core.stop() }
+            }
+        }
+
         stopForegroundCompat()
         stopSelf()
     }
@@ -195,6 +218,10 @@ class MihomoVpnService : VpnService() {
         @Volatile
         var lastError: String? = null
             private set
+
+        /** 内核工作目录：geodata、provider 缓存都落这里。 */
+        fun homeDirOf(context: Context): String =
+            File(context.filesDir, "mihomo").apply { mkdirs() }.absolutePath
 
         fun start(context: Context) {
             val intent = Intent(context, MihomoVpnService::class.java).setAction(ACTION_START)

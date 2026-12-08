@@ -6,6 +6,9 @@ import kotlinx.serialization.encodeToString
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -42,7 +45,7 @@ class ConfigStore(private val context: Context) {
 
     fun importFromUrl(url: String, name: String? = null): ProfileMeta {
         val body = download(url)
-        val meta = importFromText(body, name ?: url.substringAfterLast('/').ifBlank { "订阅" })
+        val meta = importFromText(body, name ?: nameFromUrl(url))
             .copy(source = "url", url = url)
         saveProfiles(profiles().map { if (it.id == meta.id) meta else it })
         return meta
@@ -61,12 +64,35 @@ class ConfigStore(private val context: Context) {
         return updated
     }
 
+    /**
+     * 从 URL 推一个可读名字：去掉查询串，取最后一段；
+     * 拿不到就用时间戳，保证列表里永远有名字可显示。
+     */
+    private fun nameFromUrl(url: String): String {
+        val seg = url.substringBefore('?').trimEnd('/').substringAfterLast('/')
+        if (seg.isNotBlank() && seg.length <= 40) return seg
+        val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
+        return "订阅 $stamp"
+    }
+
     private fun download(url: String): String {
         val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        return http.newCall(req).execute().use { resp ->
+        val body = http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("订阅下载失败：HTTP ${resp.code}")
             resp.body?.string() ?: error("订阅内容为空")
         }
+        // 不是 Clash 配置就别往下走，否则用户看到的是“导入成功但没节点”
+        if (!looksLikeClash(body)) {
+            error("订阅内容不是 Clash 配置（缺 proxies/rules 等字段），可能是 base64 或其它客户端格式")
+        }
+        return body
+    }
+
+    private fun looksLikeClash(text: String): Boolean {
+        val head = text.take(6000)
+        return head.contains("proxies:") || head.contains("proxy-groups:") ||
+            head.contains("proxy-providers:") || head.contains("rules:") ||
+            head.contains("mixed-port:")
     }
 
     fun importFromText(text: String, name: String): ProfileMeta {
