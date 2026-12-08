@@ -1,7 +1,6 @@
 package dev.jishu.mihomo.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -56,58 +55,67 @@ fun MihomoApp(vm: AppViewModel, onToggle: () -> Unit) {
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showLogs by remember { mutableStateOf(false) }
+    var showApps by remember { mutableStateOf(false) }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
-                TABS.forEachIndexed { index, item ->
-                    NavigationBarItem(
-                        selected = tab == index,
-                        onClick = { tab = index },
-                        icon = { Icon(item.icon, contentDescription = item.label) },
-                        label = {
-                            Text(
-                                item.label,
-                                fontWeight = if (tab == index) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Brand,
-                            selectedTextColor = Brand,
-                            indicatorColor = Color(0xFF13252B),
-                            unselectedIconColor = TextSecondary,
-                            unselectedTextColor = TextSecondary,
-                        ),
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
+                    TABS.forEachIndexed { index, item ->
+                        NavigationBarItem(
+                            selected = tab == index,
+                            onClick = { tab = index },
+                            icon = { Icon(item.icon, contentDescription = item.label) },
+                            label = {
+                                Text(
+                                    item.label,
+                                    fontWeight = if (tab == index) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Brand,
+                                selectedTextColor = Brand,
+                                indicatorColor = Color(0xFF13252B),
+                                unselectedIconColor = TextSecondary,
+                                unselectedTextColor = TextSecondary,
+                            ),
+                        )
+                    }
+                }
+            },
+        ) { padding ->
+            Box(Modifier.padding(padding).fillMaxSize()) {
+                when (tab) {
+                    0 -> HomeScreen(
+                        state = state,
+                        onToggle = onToggle,
+                        onMode = vm::setMode,
+                        onShowLogs = { showLogs = true },
+                        onOpenProxies = { tab = 1 },
+                    )
+
+                    1 -> ProxiesScreen(
+                        state = state,
+                        onSelect = vm::select,
+                        onTestGroup = vm::testGroup,
+                        onRefresh = vm::refreshAsync,
+                    )
+
+                    else -> SettingsScreen(
+                        vm = vm,
+                        state = state,
+                        profiles = profiles,
+                        activeProfileId = activeId,
+                        onOpenApps = { showApps = true },
                     )
                 }
             }
-        },
-    ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            when (tab) {
-                0 -> HomeScreen(
-                    state = state,
-                    onToggle = onToggle,
-                    onMode = vm::setMode,
-                    onShowLogs = { showLogs = true },
-                    onOpenProxies = { tab = 1 },
-                )
+        }
 
-                1 -> ProxiesScreen(
-                    state = state,
-                    onSelect = vm::select,
-                    onTestGroup = vm::testGroup,
-                    onRefresh = vm::refreshAsync,
-                )
-
-                else -> SettingsScreen(
-                    vm = vm,
-                    state = state,
-                    profiles = profiles,
-                    activeProfileId = activeId,
-                )
-            }
+        // 按应用分流是整屏操作页，盖在主体之上而不是塞进底部 tab
+        if (showApps) {
+            AppsScreen(vm = vm, onBack = { showApps = false })
         }
     }
 

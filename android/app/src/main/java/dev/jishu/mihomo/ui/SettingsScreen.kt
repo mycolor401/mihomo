@@ -1,5 +1,6 @@
 package dev.jishu.mihomo.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,6 +47,7 @@ fun SettingsScreen(
     state: UiState,
     profiles: List<ProfileMeta>,
     activeProfileId: String?,
+    onOpenApps: () -> Unit,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
     var mtuText by rememberSaveable { mutableStateOf(vm.mtu.toString()) }
@@ -170,6 +172,30 @@ fun SettingsScreen(
                         border = null,
                     )
                 }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        /* ---------- 按应用分流 ---------- */
+        SectionCard {
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { onOpenApps() },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("按应用分流", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        when (vm.splitMode) {
+                            "include" -> "只代理选中的应用"
+                            "exclude" -> "排除选中的应用"
+                            else -> "全量代理"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                    )
+                }
+                Text("进入", color = Brand, style = MaterialTheme.typography.labelLarge)
             }
         }
 
