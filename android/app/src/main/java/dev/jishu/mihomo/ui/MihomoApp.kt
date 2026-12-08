@@ -1,0 +1,159 @@
+package dev.jishu.mihomo.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.jishu.mihomo.data.AppViewModel
+
+private data class Tab(val label: String, val icon: ImageVector)
+
+private val TABS = listOf(
+    Tab("概览", Icons.Default.Home),
+    Tab("代理", Icons.Default.List),
+    Tab("配置", Icons.Default.Settings),
+)
+
+@Composable
+fun MihomoApp(vm: AppViewModel, onToggle: () -> Unit) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val logs by vm.logs.collectAsStateWithLifecycle()
+    val profiles by vm.profiles.collectAsStateWithLifecycle()
+    val activeId by vm.activeProfileId.collectAsStateWithLifecycle()
+
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var showLogs by remember { mutableStateOf(false) }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
+                TABS.forEachIndexed { index, item ->
+                    NavigationBarItem(
+                        selected = tab == index,
+                        onClick = { tab = index },
+                        icon = { Icon(item.icon, contentDescription = item.label) },
+                        label = {
+                            Text(
+                                item.label,
+                                fontWeight = if (tab == index) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Brand,
+                            selectedTextColor = Brand,
+                            indicatorColor = Color(0xFF13252B),
+                            unselectedIconColor = TextSecondary,
+                            unselectedTextColor = TextSecondary,
+                        ),
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            when (tab) {
+                0 -> HomeScreen(
+                    state = state,
+                    onToggle = onToggle,
+                    onMode = vm::setMode,
+                    onShowLogs = { showLogs = true },
+                    onOpenProxies = { tab = 1 },
+                )
+
+                1 -> ProxiesScreen(
+                    state = state,
+                    onSelect = vm::select,
+                    onTestGroup = vm::testGroup,
+                    onRefresh = vm::refreshAsync,
+                )
+
+                else -> SettingsScreen(
+                    vm = vm,
+                    state = state,
+                    profiles = profiles,
+                    activeProfileId = activeId,
+                )
+            }
+        }
+    }
+
+    if (showLogs) {
+        LogsSheet(
+            logs = logs,
+            onDismiss = { showLogs = false },
+            onClear = vm::clearLogs,
+        )
+    }
+}
+
+/** 通用小卡片：深色底 + 24dp 圆角，构成整个界面的基本块。 */
+@Composable
+fun SectionCard(
+    modifier: Modifier = Modifier,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(SurfaceDark)
+            .padding(18.dp),
+        content = content,
+    )
+}
+
+@Composable
+fun StatCell(label: String, value: String, modifier: Modifier = Modifier, accent: Color = TextPrimary) {
+    Column(modifier = modifier) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        Spacer(Modifier.height(4.dp))
+        Text(value, style = MaterialTheme.typography.titleMedium, color = accent, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+fun Dot(color: Color, size: Int = 8) {
+    Box(
+        Modifier
+            .size(size.dp)
+            .clip(CircleShape)
+            .background(color),
+    )
+}
+
+@Composable
+fun RowSpacer(width: Int = 8) = Spacer(Modifier.size(width.dp))
