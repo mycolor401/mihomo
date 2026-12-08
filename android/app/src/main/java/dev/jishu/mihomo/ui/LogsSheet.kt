@@ -18,7 +18,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -34,11 +33,12 @@ private val TIME_FORMAT = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 @Composable
 fun LogsSheet(logs: List<LogLine>, onDismiss: () -> Unit, onClear: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scheme = MaterialTheme.colorScheme
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SurfaceDark,
+        containerColor = scheme.surface,
         dragHandle = { BottomSheetDefaults.DragHandle() },
     ) {
         Row(
@@ -50,10 +50,10 @@ fun LogsSheet(logs: List<LogLine>, onDismiss: () -> Unit, onClear: () -> Unit) {
                 Text(
                     "${logs.size} 条 · 来自核心 /logs 流",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
+                    color = scheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onClear) { Text("清空", color = Brand) }
+            TextButton(onClick = onClear) { Text("清空", color = scheme.primary) }
         }
 
         LazyColumn(
@@ -72,12 +72,4 @@ fun LogsSheet(logs: List<LogLine>, onDismiss: () -> Unit, onClear: () -> Unit) {
             item { Spacer(Modifier.fillMaxWidth().padding(bottom = 24.dp)) }
         }
     }
-}
-
-private fun levelColor(level: String): Color = when (level.lowercase()) {
-    "error", "err" -> Bad
-    "warning", "warn" -> Warn
-    "debug" -> Color(0xFF7FB3FF)
-    "verbose", "trace" -> TextSecondary
-    else -> TextPrimary
 }

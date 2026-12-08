@@ -60,10 +60,14 @@ class Prefs(context: Context) {
         get() = sp.getLong(KEY_LAST_UPDATE, 0L)
         set(value) = sp.edit().putLong(KEY_LAST_UPDATE, value).apply()
 
+    /** 动态取色（Material You）：Android 12+ 跟随壁纸配色 */
+    var dynamicColor: Boolean
+        get() = sp.getBoolean(KEY_DYNAMIC_COLOR, true)
+        set(value) = sp.edit().putBoolean(KEY_DYNAMIC_COLOR, value).apply()
+
     val secret: String
         get() = sp.getString(KEY_SECRET, null) ?: ensureSecret()
 
-    /** 首次运行时生成 API 密钥并持久化。 */
     fun ensureSecret(): String {
         sp.getString(KEY_SECRET, null)?.let { return it }
         val bytes = ByteArray(16)
@@ -87,5 +91,6 @@ class Prefs(context: Context) {
         private const val KEY_SPLIT_PKGS = "split_packages"
         private const val KEY_AUTO_UPDATE = "auto_update"
         private const val KEY_LAST_UPDATE = "last_update_at"
+        private const val KEY_DYNAMIC_COLOR = "dynamic_color"
     }
 }

@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -57,6 +58,8 @@ fun HomeScreen(
     onShowLogs: () -> Unit,
     onOpenProxies: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
+
     Column(
         Modifier
             .fillMaxSize()
@@ -70,11 +73,11 @@ fun HomeScreen(
                 Text(
                     state.coreVersion.ifBlank { "核心未加载" },
                     style = MaterialTheme.typography.labelMedium,
-                    color = TextSecondary,
+                    color = scheme.onSurfaceVariant,
                 )
             }
             IconButton(onClick = onShowLogs) {
-                Icon(Icons.Default.List, contentDescription = "日志", tint = TextSecondary)
+                Icon(Icons.Default.List, contentDescription = "日志", tint = scheme.onSurfaceVariant)
             }
         }
 
@@ -86,18 +89,18 @@ fun HomeScreen(
         Spacer(Modifier.height(22.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            StatCell("上行", formatBytes(state.traffic.up), Modifier.weight(1f), Brand)
-            StatCell("下行", formatBytes(state.traffic.down), Modifier.weight(1f), BrandDeep)
+            StatCell("上行", formatBytes(state.traffic.up), Modifier.weight(1f), scheme.primary)
+            StatCell("下行", formatBytes(state.traffic.down), Modifier.weight(1f), scheme.secondary)
             StatCell("连接", state.traffic.connections.toString(), Modifier.weight(1f))
         }
 
         Spacer(Modifier.height(16.dp))
 
         SectionCard {
-            Text("当前节点", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text("当前节点", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Dot(if (state.running) Good else TextSecondary)
+                Dot(if (state.running) Good else scheme.onSurfaceVariant)
                 RowSpacer(8)
                 Text(
                     state.currentProxy.ifBlank { if (state.running) "未选择" else "未连接" },
@@ -108,7 +111,7 @@ fun HomeScreen(
                 Text(
                     "切换",
                     style = MaterialTheme.typography.labelLarge,
-                    color = Brand,
+                    color = scheme.primary,
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable { onOpenProxies() }
@@ -120,7 +123,7 @@ fun HomeScreen(
         Spacer(Modifier.height(16.dp))
 
         SectionCard {
-            Text("模式", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text("模式", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("rule" to "规则", "global" to "全局", "direct" to "直连").forEach { (value, label) ->
@@ -129,10 +132,10 @@ fun HomeScreen(
                         onClick = { onMode(value) },
                         label = { Text(label) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color(0xFF13323A),
-                            selectedLabelColor = Brand,
-                            containerColor = SurfaceDark2,
-                            labelColor = TextSecondary,
+                            selectedContainerColor = scheme.primaryContainer,
+                            selectedLabelColor = scheme.onPrimaryContainer,
+                            containerColor = scheme.surfaceVariant,
+                            labelColor = scheme.onSurfaceVariant,
                         ),
                         border = null,
                     )
@@ -143,9 +146,9 @@ fun HomeScreen(
         state.lastError?.let { err ->
             Spacer(Modifier.height(16.dp))
             SectionCard {
-                Text("错误", style = MaterialTheme.typography.labelSmall, color = Bad)
+                Text("错误", style = MaterialTheme.typography.labelSmall, color = scheme.error)
                 Spacer(Modifier.height(6.dp))
-                Text(err, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                Text(err, style = MaterialTheme.typography.bodySmall, color = scheme.onSurface)
             }
         }
 
@@ -154,11 +157,11 @@ fun HomeScreen(
 }
 
 /**
- * 主开关：外圈是状态灯环（运行时旋转的青蓝渐变），内圈是可点的电源球。
- * 用一整块视觉承载「开 / 关」这一个最重要的动作，其余信息都退到次级。
+ * 主开关：外圈是状态灯环（运行时旋转的青蓝渐变），内圈是可点的电源球（带主题色投影）。
  */
 @Composable
 private fun PowerDial(running: Boolean, onToggle: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
     val infinite = rememberInfiniteTransition(label = "dial")
     val angle by infinite.animateFloat(
         initialValue = 0f,
@@ -173,7 +176,7 @@ private fun PowerDial(running: Boolean, onToggle: () -> Unit) {
             val stroke = 7.dp.toPx()
             val canvasSize = size
             drawCircle(
-                color = OutlineDim,
+                color = scheme.outlineVariant,
                 radius = canvasSize.minDimension / 2 - stroke,
                 style = Stroke(width = stroke),
             )
@@ -182,8 +185,8 @@ private fun PowerDial(running: Boolean, onToggle: () -> Unit) {
                     drawArc(
                         brush = Brush.sweepGradient(
                             0f to Color.Transparent,
-                            0.55f to Brand,
-                            1f to BrandDeep,
+                            0.55f to scheme.primary,
+                            1f to scheme.secondary,
                         ),
                         startAngle = 0f,
                         sweepAngle = 300f,
@@ -200,12 +203,18 @@ private fun PowerDial(running: Boolean, onToggle: () -> Unit) {
         Box(
             Modifier
                 .size(168.dp)
+                .shadow(
+                    elevation = if (running) 26.dp else 5.dp,
+                    shape = CircleShape,
+                    ambientColor = scheme.primary,
+                    spotColor = scheme.primary,
+                )
                 .clip(CircleShape)
                 .background(
                     if (running) {
-                        Brush.radialGradient(listOf(BrandDeep, Brand))
+                        Brush.radialGradient(listOf(scheme.secondary, scheme.primary))
                     } else {
-                        Brush.radialGradient(listOf(SurfaceDark2, SurfaceDark))
+                        Brush.radialGradient(listOf(scheme.surfaceVariant, scheme.surface))
                     },
                 )
                 .clickable { onToggle() },
@@ -215,7 +224,7 @@ private fun PowerDial(running: Boolean, onToggle: () -> Unit) {
                 Icon(
                     Icons.Default.PlayArrow,
                     contentDescription = "开关",
-                    tint = if (running) Color.White else TextSecondary,
+                    tint = if (running) scheme.onPrimary else scheme.onSurfaceVariant,
                     modifier = Modifier.size(40.dp),
                 )
                 Spacer(Modifier.height(4.dp))
@@ -223,7 +232,7 @@ private fun PowerDial(running: Boolean, onToggle: () -> Unit) {
                     if (running) "已连接" else "点击连接",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (running) Color.White else TextSecondary,
+                    color = if (running) scheme.onPrimary else scheme.onSurfaceVariant,
                 )
             }
         }
