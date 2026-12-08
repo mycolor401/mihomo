@@ -1,16 +1,10 @@
 package dev.jishu.mihomo.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -33,7 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -110,11 +103,13 @@ fun MihomoApp(
                         state = state,
                         onSelect = vm::select,
                         onTestGroup = vm::testGroup,
+                        onTestAll = vm::testAll,
+                        onTestNode = vm::testNode,
                         onRefresh = vm::refreshAsync,
                     )
 
                     2 -> ConnectionsScreen(
-                        running = state.running,
+                        coreUp = state.coreUp,
                         connections = connections,
                         onClose = vm::closeConnection,
                         onCloseAll = vm::closeAllConnections,
@@ -133,7 +128,6 @@ fun MihomoApp(
             }
         }
 
-        // 按应用分流是整屏操作页，盖在主体之上而不是塞进底部 tab
         if (showApps) {
             AppsScreen(vm = vm, onBack = { showApps = false })
         }
@@ -148,7 +142,7 @@ fun MihomoApp(
     }
 }
 
-/** 通用小卡片：实心底 + 1dp 描边，浅色下靠描边分层，深色下靠色阶分层。 */
+/** 通用小卡片：实心底 + 1dp 描边，浅色靠描边分层，深色靠色阶分层。 */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
@@ -159,14 +153,18 @@ fun SectionCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(24.dp))
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                RoundedCornerShape(24.dp),
+            )
             .padding(18.dp),
         content = content,
     )
 }
 
 @Composable
-fun StatCell(label: String, value: String, modifier: Modifier = Modifier, accent: Color? = null) {
+fun StatCell(label: String, value: String, modifier: Modifier = Modifier, accent: androidx.compose.ui.graphics.Color? = null) {
     Column(modifier = modifier) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(4.dp))
@@ -180,7 +178,7 @@ fun StatCell(label: String, value: String, modifier: Modifier = Modifier, accent
 }
 
 @Composable
-fun Dot(color: Color, size: Int = 8) {
+fun Dot(color: androidx.compose.ui.graphics.Color, size: Int = 8) {
     Box(
         Modifier
             .size(size.dp)

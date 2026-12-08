@@ -37,14 +37,17 @@ import dev.jishu.mihomo.data.UiState
 /**
  * 代理页。
  *
- * 性能要点：分组与节点被“摊平”成同一个 LazyColumn 的条目，而不是每组一个 Column
- * 把所有节点一次性组合出来 —— 后者在几百个节点的机场配置上会直接卡住首帧。
+ * 性能：分组与节点摊平成同一个 LazyColumn 的条目，只组合可见行。
+ * 测速：组头「测速」只测该组；顶部「全部测速」把真实节点去重后分批并发测；
+ * 点节点右侧的延迟数字可单测。
  */
 @Composable
 fun ProxiesScreen(
     state: UiState,
     onSelect: (String, String) -> Unit,
     onTestGroup: (ProxyGroup) -> Unit,
+    onTestAll: () -> Unit,
+    onTestNode: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
@@ -70,13 +73,24 @@ fun ProxiesScreen(
                 Column(Modifier.weight(1f)) {
                     Text("代理", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        if (state.running) "共 ${state.groups.size} 个策略组" else "内核未运行",
+                        when {
+                            !state.coreUp -> "内核未运行"
+                            state.running -> "共 ${state.groups.size} 个策略组 · 已接管流量"
+                            else -> "共 ${state.groups.size} 个策略组 · 未连接"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                TextButton(onClick = onTestAll, enabled = state.coreUp && !state.busy) {
+                    Text(
+                        if (state.busy) "测速中" else "全部测速",
+                        color = if (state.busy) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.primary,
+                    )
+                }
                 TextButton(onClick = onRefresh) {
-                    Text("刷新", color = MaterialTheme.colorScheme.primary)
+                    Text("刷新", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -84,10 +98,16 @@ fun ProxiesScreen(
         if (state.groups.isEmpty()) {
             item(key = "empty") {
                 SectionCard {
-                    Text("暂无策略组", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (state.coreUp) "暂无策略组" else "内核未就绪",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        if (state.running) "配置里没有 proxy-groups，或核心仍在加载" else "回到概览页连接后这里会显示节点",
+                        when {
+                            !state.coreUp -> "内核还在装载，稍等一下；一直这样就去配置页重新应用一次订阅"
+                            else -> "这份配置里没有 proxy-groups，只有 proxies 是看不到分组的"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -117,6 +137,7 @@ fun ProxiesScreen(
                     item = row.item,
                     selected = row.item.name == row.group.now,
                     onClick = { onSelect(row.group.name, row.item.name) },
+                    onPing = { onTestNode(row.item.name) },
                 )
             }
         }
@@ -165,7 +186,12 @@ private fun GroupHeader(
 }
 
 @Composable
-private fun NodeRow(item: ProxyItem, selected: Boolean, onClick: () -> Unit) {
+private fun NodeRow(
+    item: ProxyItem,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onPing: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
@@ -199,6 +225,10 @@ private fun NodeRow(item: ProxyItem, selected: Boolean, onClick: () -> Unit) {
             delayText(item),
             style = MaterialTheme.typography.labelMedium,
             color = delayColor(item.delay, item.alive),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onPing)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
         )
         if (selected) {
             Box(Modifier.padding(start = 6.dp)) {
@@ -215,6 +245,6 @@ private fun NodeRow(item: ProxyItem, selected: Boolean, onClick: () -> Unit) {
 
 private fun delayText(item: ProxyItem): String = when {
     !item.alive -> "超时"
-    item.delay <= 0 -> "未测"
+    item.delay <= 0 -> "测速"
     else -> "${item.delay}ms"
 }
