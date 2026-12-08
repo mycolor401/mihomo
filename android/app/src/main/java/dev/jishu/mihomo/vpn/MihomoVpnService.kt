@@ -156,7 +156,7 @@ class MihomoVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, MihomoApplication.CHANNEL_VPN)
-            .setSmallIcon(android.R.drawable.stat_sys_vpn_ic)
+            .setSmallIcon(R.drawable.ic_stat_mihomo)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(text)
             .setOngoing(true)
