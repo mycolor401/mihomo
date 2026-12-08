@@ -10,12 +10,12 @@ val hasKeystore = keystorePath != null && file(keystorePath).exists()
 
 android {
     namespace = "dev.jishu.mihomo"
-    compileSdk = 37
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "dev.jishu.mihomo"
         minSdk = 26
-        targetSdk = 37
+        targetSdk = 35
         versionCode = (project.findProperty("appVersionCode") ?: "1").toString().toInt()
         versionName = (project.findProperty("appVersionName") ?: "1.0.0").toString()
     }
@@ -32,7 +32,7 @@ android {
     }
 
     /**
-     * 体积优化的主要手段：
+     * 体积优化的三个手段：
      *  1. 按 ABI 拆包 —— 单包只带一个架构的 Go 核心
      *  2. so 压缩存放 —— Go 的 .so 压缩率很高
      *  3. R8 + 资源收缩
