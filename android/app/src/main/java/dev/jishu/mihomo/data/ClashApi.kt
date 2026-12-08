@@ -3,10 +3,7 @@ package dev.jishu.mihomo.data
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
@@ -77,23 +74,3 @@ class ClashApi(private val secret: String) {
         private val JSON_MEDIA = "application/json".toMediaType()
     }
 }
-
-/* ---------- 解析辅助 ---------- */
-
-internal fun JsonObject?.str(key: String): String? =
-    runCatching { this?.get(key)?.jsonPrimitive?.content }.getOrNull()
-
-internal fun JsonObject?.int(key: String): Int? =
-    runCatching { this?.get(key)?.jsonPrimitive?.content?.toIntOrNull() }.getOrNull()
-
-internal fun JsonObject?.long(key: String): Long? =
-    runCatching { this?.get(key)?.jsonPrimitive?.content?.toLongOrNull() }.getOrNull()
-
-internal fun JsonObject?.bool(key: String): Boolean? =
-    runCatching { this?.get(key)?.jsonPrimitive?.content?.toBooleanStrictOrNull() }.getOrNull()
-
-internal fun JsonObject?.obj(key: String): JsonObject? =
-    runCatching { this?.get(key)?.jsonObject }.getOrNull()
-
-internal fun JsonObject?.arr(key: String): JsonArray? =
-    runCatching { this?.get(key)?.jsonArray }.getOrNull()

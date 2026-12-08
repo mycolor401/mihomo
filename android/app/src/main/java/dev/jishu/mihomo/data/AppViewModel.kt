@@ -20,13 +20,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
-import java.net.URLEncoder
 
 /**
  * 唯一的状态持有者：轮询核心 API、订阅核心日志流、执行用户动作。
  *
  * 状态分三路：运行状态 / 代理拓扑（轮询得到）、日志（SSE 推送）、配置列表（本地）。
+ * 解析逻辑全部在 Proxies.kt 里（纯函数，有 JVM 单测），这里只做调度。
  */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -78,12 +77,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(running = false, ready = true, lastError = err) }
             return@withContext
         }
-        val configs = api.call("/configs").obj()
-        val conn = api.call("/connections").obj()
-        val proxies = api.call("/proxies").obj()
 
-        val mode = configs.str("mode") ?: prefs.mode
-        val groups = parseGroups(proxies)
+        val groups = parseProxies(api.call("/proxies").obj())
+        val mode = parseMode(api.call("/configs").obj(), prefs.mode)
+        val traffic = parseTraffic(api.call("/connections").obj())
         val current = groups.map { it.now }.firstOrNull { it.isNotEmpty() } ?: ""
 
         _state.update {
@@ -93,42 +90,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 mode = mode,
                 groups = groups,
                 currentProxy = current,
-                traffic = Traffic(
-                    up = conn.long("uploadTotal") ?: 0L,
-                    down = conn.long("downloadTotal") ?: 0L,
-                    connections = conn.arr("connections")?.size ?: 0,
-                ),
+                traffic = traffic,
                 lastError = err,
                 startedAt = prefs.lastStartAt,
             )
         }
-    }
-
-    private fun parseGroups(root: JsonObject?): List<ProxyGroup> {
-        val proxies = root.obj("proxies") ?: return emptyList()
-        return proxies.keys.mapNotNull { key ->
-            val obj = runCatching { proxies[key] as JsonObject }.getOrNull() ?: return@mapNotNull null
-            val all = obj.arr("all") ?: return@mapNotNull null
-            val items = all.mapNotNull { el ->
-                val name = runCatching { el.toString().trim('"') }.getOrNull() ?: return@mapNotNull null
-                val node = proxies.obj(name)
-                val lastDelay = node.arr("history")?.lastOrNull()?.let { h ->
-                    runCatching { (h as JsonObject).int("delay") }.getOrNull()
-                } ?: 0
-                ProxyItem(
-                    name = name,
-                    type = node.str("type") ?: "",
-                    delay = lastDelay,
-                    alive = node.bool("alive") ?: true,
-                )
-            }
-            ProxyGroup(
-                name = key,
-                type = obj.str("type") ?: "",
-                now = obj.str("now") ?: "",
-                items = items,
-            )
-        }.sortedBy { it.name }
     }
 
     /* ---------- 日志 ---------- */
@@ -148,7 +114,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun select(group: String, name: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            api.call("/proxies/${enc(group)}", "PUT", """{"name":${quote(name)}}""")
+            api.call("/proxies/${urlPathEncode(group)}", "PUT", selectBody(name))
             refresh()
         }
     }
@@ -157,7 +123,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.mode = mode
         _state.update { it.copy(mode = mode) }
         viewModelScope.launch(Dispatchers.IO) {
-            api.call("/configs", "PATCH", """{"mode":${quote(mode)}}""")
+            api.call("/configs", "PATCH", modeBody(mode))
             refresh()
         }
     }
@@ -168,7 +134,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             group.items.map { item ->
                 async {
                     if (item.type in NO_DELAY_TYPES) return@async
-                    api.call("/proxies/${enc(item.name)}/delay?timeout=4000&url=${enc(TEST_URL)}")
+                    api.call("/proxies/${urlPathEncode(item.name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
                 }
             }.awaitAll()
             refresh()
@@ -178,7 +144,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun testNode(name: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            api.call("/proxies/${enc(name)}/delay?timeout=4000&url=${enc(TEST_URL)}")
+            api.call("/proxies/${urlPathEncode(name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
             refresh()
         }
     }
@@ -278,10 +244,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val TEST_URL = "http://www.gstatic.com/generate_204"
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")
         private val LOG_LEVEL_NAMES = listOf("silent", "error", "warning", "info", "debug", "verbose")
-
-        private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
-
-        private fun quote(s: String): String =
-            "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
     }
 }
