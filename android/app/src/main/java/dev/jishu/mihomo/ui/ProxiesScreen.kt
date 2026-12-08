@@ -1,5 +1,6 @@
 package dev.jishu.mihomo.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,10 +23,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +34,12 @@ import dev.jishu.mihomo.data.ProxyGroup
 import dev.jishu.mihomo.data.ProxyItem
 import dev.jishu.mihomo.data.UiState
 
+/**
+ * 代理页。
+ *
+ * 性能要点：分组与节点被“摊平”成同一个 LazyColumn 的条目，而不是每组一个 Column
+ * 把所有节点一次性组合出来 —— 后者在几百个节点的机场配置上会直接卡住首帧。
+ */
 @Composable
 fun ProxiesScreen(
     state: UiState,
@@ -42,87 +47,117 @@ fun ProxiesScreen(
     onTestGroup: (ProxyGroup) -> Unit,
     onRefresh: () -> Unit,
 ) {
+    val expanded = remember { mutableStateMapOf<String, Boolean>() }
+
+    val rows = remember(state.groups, expanded.toMap()) {
+        buildList {
+            state.groups.forEach { group ->
+                add(TabRow.Group(group))
+                if (expanded[group.name] == true) {
+                    group.items.forEach { add(TabRow.Node(group, it)) }
+                }
+            }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item {
+        item(key = "header") {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f)) {
                     Text("代理", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
                         if (state.running) "共 ${state.groups.size} 个策略组" else "内核未运行",
                         style = MaterialTheme.typography.labelMedium,
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = onRefresh) { Text("刷新", color = Brand) }
+                TextButton(onClick = onRefresh) {
+                    Text("刷新", color = MaterialTheme.colorScheme.primary)
+                }
             }
         }
 
         if (state.groups.isEmpty()) {
-            item {
+            item(key = "empty") {
                 SectionCard {
                     Text("暂无策略组", style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         if (state.running) "配置里没有 proxy-groups，或核心仍在加载" else "回到概览页连接后这里会显示节点",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         }
 
-        items(state.groups, key = { it.name }) { group ->
-            GroupCard(
-                group = group,
-                busy = state.busy,
-                onSelect = onSelect,
-                onTest = onTestGroup,
-            )
+        items(
+            rows,
+            key = { row ->
+                when (row) {
+                    is TabRow.Group -> "g:${row.group.name}"
+                    is TabRow.Node -> "n:${row.group.name}:${row.item.name}"
+                }
+            },
+        ) { row ->
+            when (row) {
+                is TabRow.Group -> GroupHeader(
+                    group = row.group,
+                    expanded = expanded[row.group.name] == true,
+                    busy = state.busy,
+                    onToggle = { expanded[row.group.name] = expanded[row.group.name] != true },
+                    onTest = { onTestGroup(row.group) },
+                )
+
+                is TabRow.Node -> NodeRow(
+                    item = row.item,
+                    selected = row.item.name == row.group.now,
+                    onClick = { onSelect(row.group.name, row.item.name) },
+                )
+            }
         }
     }
 }
 
-@Composable
-private fun GroupCard(
-    group: ProxyGroup,
-    busy: Boolean,
-    onSelect: (String, String) -> Unit,
-    onTest: (ProxyGroup) -> Unit,
-) {
-    var expanded by rememberSaveable(group.name) { mutableStateOf(true) }
+/** 摊平后的行类型。 */
+private sealed interface TabRow {
+    data class Group(val group: ProxyGroup) : TabRow
+    data class Node(val group: ProxyGroup, val item: ProxyItem) : TabRow
+}
 
+@Composable
+private fun GroupHeader(
+    group: ProxyGroup,
+    expanded: Boolean,
+    busy: Boolean,
+    onToggle: () -> Unit,
+    onTest: () -> Unit,
+) {
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(
                 Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { expanded = !expanded }
+                    .clickable(onClick = onToggle)
                     .padding(vertical = 2.dp),
             ) {
                 Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
                     "${group.type} · ${group.items.size} 项 · 当前 ${group.now.ifBlank { "-" }}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
                 )
             }
-            TextButton(onClick = { onTest(group) }, enabled = !busy) {
-                Text(if (busy) "测速中" else "测速", color = if (busy) TextSecondary else Brand)
-            }
-        }
-
-        if (expanded) {
-            Spacer(Modifier.height(8.dp))
-            group.items.forEach { item ->
-                NodeRow(
-                    item = item,
-                    selected = item.name == group.now,
-                    onClick = { onSelect(group.name, item.name) },
+            TextButton(onClick = onTest, enabled = !busy) {
+                Text(
+                    if (busy) "测速中" else "测速",
+                    color = if (busy) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                 )
             }
         }
@@ -131,12 +166,14 @@ private fun GroupCard(
 
 @Composable
 private fun NodeRow(item: ProxyItem, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) scheme.primaryContainer.copy(alpha = 0.45f) else scheme.surface)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Dot(delayColor(item.delay, item.alive))
@@ -146,10 +183,16 @@ private fun NodeRow(item: ProxyItem, selected: Boolean, onClick: () -> Unit) {
                 item.name,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) Brand else TextPrimary,
+                color = if (selected) scheme.primary else scheme.onSurface,
+                maxLines = 1,
             )
             if (item.type.isNotBlank()) {
-                Text(item.type, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                Text(
+                    item.type,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
             }
         }
         Text(
@@ -162,7 +205,7 @@ private fun NodeRow(item: ProxyItem, selected: Boolean, onClick: () -> Unit) {
                 Icon(
                     Icons.Default.Check,
                     contentDescription = null,
-                    tint = Brand,
+                    tint = scheme.primary,
                     modifier = Modifier.size(16.dp),
                 )
             }
