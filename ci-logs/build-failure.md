@@ -1,19 +1,18 @@
-# build 失败 @ 2026-12-08T14:38:46Z
+# build 失败 @ 2026-12-08T15:47:52Z
 
-- commit: 91e5efd0bd4cdaa4910006d04eab20659b802d69
-- run: 48083015003
+- commit: b599ffe4976a7857dcce1c4b1853a54ab56c985e
+- run: 48097768491
 - go: go version go1.26.11 linux/amd64
 - sdk: /usr/local/lib/android/sdk
 - ndk: /usr/local/lib/android/sdk/ndk/27.3.13750724
 
 ## 步骤轨迹（最后一行 = 卡住的位置）
 ```
-STEP sdk-env 14:36:06
-STEP ndk 14:36:06
-STEP gomobile-install 14:36:06
-STEP go-get-tool 14:36:11
-STEP bind 14:36:12
-STEP unit-test 14:37:28
+STEP sdk-env 15:47:42
+STEP ndk 15:47:42
+STEP gomobile-install 15:47:42
+STEP go-get-tool 15:47:50
+STEP bind 15:47:51
 ```
 
 ## /tmp/sdk-probe.log
@@ -80,64 +79,5 @@ go: upgraded golang.org/x/tools v0.24.0 => v0.53.0
 
 ## /tmp/bind.log
 ```
-```
-
-## /tmp/test.log
-```
-
-Welcome to Gradle 8.11.1!
-
-Here are the highlights of this release:
- - Parallel load and store for Configuration Cache
- - Java compilation errors at the end of the build output
- - Consolidated report for warnings and deprecations
-
-For more details see https://docs.gradle.org/8.11.1/release-notes.html
-
-To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
-Daemon will be stopped at the end of the build 
-> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
-> Task :app:preBuild UP-TO-DATE
-> Task :app:preDebugBuild UP-TO-DATE
-> Task :app:generateDebugResValues
-> Task :app:checkDebugAarMetadata
-> Task :app:mapDebugSourceSetPaths
-> Task :app:generateDebugResources
-> Task :app:packageDebugResources
-> Task :app:createDebugCompatibleScreenManifests
-> Task :app:extractDeepLinksDebug
-> Task :app:parseDebugLocalResources
-> Task :app:mergeDebugResources
-> Task :app:processDebugMainManifest
-> Task :app:processDebugManifest
-> Task :app:preDebugUnitTestBuild UP-TO-DATE
-> Task :app:processDebugManifestForPackage
-> Task :app:javaPreCompileDebug
-> Task :app:javaPreCompileDebugUnitTest
-> Task :app:processDebugResources
-
-> Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:81:59 No value passed for parameter 'key'.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:82:54 No value passed for parameter 'key'.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:83:64 No value passed for parameter 'key'.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/HomeScreen.kt:193:79 No parameter with name 'alpha' found.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:159:46 Unresolved reference 'stat_sys_vpn_ic'.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:160:14 Unresolved reference 'setContentTitle'.
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1796740653899.json
-
-FAILURE: Build failed with an exception.
-
-* What went wrong:
-Execution failed for task ':app:compileDebugKotlin'.
-> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
-   > Compilation error. See log for more details
-
-* Try:
-> Run with --stacktrace option to get the stack trace.
-> Run with --info or --debug option to get more log output.
-> Run with --scan to get full insights.
-> Get more help at https://help.gradle.org.
-
-BUILD FAILED in 1m 17s
-16 actionable tasks: 16 executed
+/home/runner/work/_temp/21c585be-0027-4186-8a86-fe858c6e61ee.sh: line 4: /bin/gomobile: No such file or directory
 ```
