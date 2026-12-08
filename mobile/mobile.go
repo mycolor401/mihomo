@@ -78,15 +78,38 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 		return err
 	}
 
-	var doc map[string]any
-	if err = yaml.Unmarshal(raw, &doc); err != nil {
+	out, err := buildConfig(raw, tunFd, stack, mtu, secret)
+	if err != nil {
 		return err
+	}
+
+	cfg, err := executor.ParseWithBytes(out)
+	if err != nil {
+		return err
+	}
+
+	executor.ApplyConfig(cfg, true)
+	started = true
+	log.Infoln("[APP] mihomo loaded: tunFd=%d stack=%s mtu=%d", tunFd, stack, mtu)
+	return nil
+}
+
+// buildConfig 把 App 侧的原始配置与运行时参数合成最终配置。
+//
+// 纯函数，不碰文件系统、不启动任何东西 —— 单测直接打这里（见 mobile_test.go）。
+// 三条不可被用户配置覆盖的约束：
+//  1. external-controller 必须是回环地址，否则内嵌 API 会暴露到局域网；
+//  2. TUN 接管的是 App 给的 fd，auto-route / auto-detect-interface 必须关；
+//  3. TUN 模式下必须有 DNS 配置，否则 53 端口被 hijack 后无解析器可用。
+func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string) ([]byte, error) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, err
 	}
 	if doc == nil {
 		doc = map[string]any{}
 	}
 
-	// 控制面固定在回环地址，UI 依赖它，不允许配置覆盖到 0.0.0.0
 	doc["external-controller"] = DefaultController
 	if secret != "" {
 		doc["secret"] = secret
@@ -108,9 +131,6 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 		if stackName == "" {
 			stackName = "mixed"
 		}
-		// 关键：file-descriptor 让核心直接接管 VpnService 的 TUN，
-		// auto-route / auto-detect-interface 必须关掉（普通 App 没有改路由的权限，
-		// 路由已由 VpnService.Builder 添加）。
 		doc["tun"] = map[string]any{
 			"enable":                   true,
 			"stack":                    stackName,
@@ -123,7 +143,6 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 			"endpoint-independent-nat": true,
 		}
 
-		// TUN 模式下必须有自己的 DNS，否则 hijack 到 53 之后无解析器
 		if _, ok := doc["dns"]; !ok {
 			doc["dns"] = map[string]any{
 				"enable":        true,
@@ -141,20 +160,7 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 		doc["tun"] = map[string]any{"enable": false}
 	}
 
-	out, err := yaml.Marshal(doc)
-	if err != nil {
-		return err
-	}
-
-	cfg, err := executor.ParseWithBytes(out)
-	if err != nil {
-		return err
-	}
-
-	executor.ApplyConfig(cfg, true)
-	started = true
-	log.Infoln("[APP] mihomo loaded: tunFd=%d stack=%s mtu=%d", tunFd, stack, mtu)
-	return nil
+	return yaml.Marshal(doc)
 }
 
 // Stop 关闭所有监听与连接。

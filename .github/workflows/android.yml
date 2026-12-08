@@ -22,8 +22,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ---------------------------------------------------------------
+  # 构建前闸门：Go 侧静态检查 + 单测。2 分钟内出结果，
+  # 挂了就不进 bind（省掉 20 分钟的交叉编译）。
+  # ---------------------------------------------------------------
+  verify:
+    name: Verify (go vet + go test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+
+      - name: go vet
+        run: go vet ./mobile/...
+
+      - name: go test (绑定层)
+        run: go test -count=1 -v ./mobile/...
+
+      - name: go build (整包编译，抓断链)
+        run: go build ./...
+
+  # ---------------------------------------------------------------
+  # 构建：bind 核心 AAR → Kotlin 编译+单测 → release APK → 产物校验
+  # ---------------------------------------------------------------
   build:
     name: Build (arm64-v8a)
+    needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -36,7 +69,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.24"
-          cache: false
+          cache: true
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -53,7 +86,6 @@ jobs:
           sdkmanager "ndk;27.0.12077973"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
-          ls "$ANDROID_SDK_ROOT/ndk/27.0.12077973"
 
       - name: Install gomobile
         run: |
@@ -78,6 +110,18 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Kotlin 编译 + JVM 单测（解析/格式化/转义）
+        run: gradle -p android --no-daemon testDebugUnitTest
+
+      - name: 单测报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: android/app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Prepare signing config
         id: signing
         run: |
@@ -93,7 +137,6 @@ jobs:
               -dname "CN=Mihomo Android CI, OU=Mobile, O=Mihomo, L=CN, S=CN, C=CN"
             echo "source=generated" >> "$GITHUB_OUTPUT"
           fi
-          ls -l android/ci-release.jks
 
       - name: Build release APK
         run: |
@@ -104,6 +147,31 @@ jobs:
             -PkeyPassword="mihomo-ci-pass" \
             -PappVersionName="${{ github.event.inputs.version_name || '1.0.0' }}" \
             -PappVersionCode="${{ github.run_number }}"
+
+      # ---------- 构建后校验：产物本身对不对 ----------
+      - name: Verify APK (签名 / 包名 / VPN 声明 / ABI)
+        run: |
+          set -e
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)
+          APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+          echo "APK: $APK"
+
+          echo "--- 签名 ---"
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+
+          echo "--- badging ---"
+          "$BT/aapt2" dump badging "$APK" | head -12
+
+          echo "--- 断言 ---"
+          "$BT/aapt2" dump badging "$APK" | grep -q "package: name='dev.jishu.mihomo'" \
+            || { echo "包名不对"; exit 1; }
+          "$BT/aapt2" dump badging "$APK" | grep -q "native-code: 'arm64-v8a'" \
+            || { echo "缺少 arm64-v8a 原生库（核心没打进去）"; exit 1; }
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -q "MihomoVpnService" \
+            || { echo "Manifest 里没有 VpnService 声明"; exit 1; }
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -q "BIND_VPN_SERVICE" \
+            || { echo "VpnService 缺少 BIND_VPN_SERVICE 权限"; exit 1; }
+          echo "OK"
 
       - name: Collect artifacts
         run: |
