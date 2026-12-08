@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 外层盾牌 -->
+    <path
+        android:fillColor="#7C4DFF"
+        android:pathData="M54,26 L80,36 L80,56 C80,71 69,82 54,88 C39,82 28,71 28,56 L28,36 Z" />
+    <!-- 内层盾牌 -->
+    <path
+        android:fillColor="#4DD0E1"
+        android:pathData="M54,36 L72,43 L72,56 C72,66 65,74 54,79 C43,74 36,66 36,56 L36,43 Z" />
+    <!-- 上行 / 下行箭头（数据流意象） -->
+    <path
+        android:fillColor="#0B0F14"
+        android:pathData="M48,46 L54,52 L60,46 L60,50 L54,56 L48,50 Z" />
+    <path
+        android:fillColor="#0B0F14"
+        android:pathData="M48,70 L54,64 L60,70 L60,66 L54,60 L48,66 Z" />
+    <path
+        android:fillColor="#0B0F14"
+        android:pathData="M52,54 L56,54 L56,67 L52,67 Z" />
+</vector>

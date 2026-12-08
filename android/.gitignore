@@ -1,0 +1,9 @@
+/local-repo/**/*.aar
+/local-repo/**/*.jar
+/app/build/
+/build/
+/.gradle/
+/local.properties
+/ci-release.jks
+*.iml
+.idea/
