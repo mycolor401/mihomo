@@ -23,6 +23,7 @@ concurrency:
 
 env:
   STEPLOG: /tmp/steps.log
+  GO_VERSION: "1.26"
 
 jobs:
   verify:
@@ -38,7 +39,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: ${{ env.GO_VERSION }}
           cache: true
 
       - name: go vet
@@ -100,7 +101,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: ${{ env.GO_VERSION }}
           cache: true
 
       - name: Setup JDK 17
@@ -109,8 +110,6 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # 不引入 android-actions/setup-android：runner 镜像本身就带完整 SDK
-      # （platforms / build-tools / ndk），额外安装反而多一个失败点。
       - name: Android SDK (复用 runner 镜像)
         run: |
           echo "STEP sdk-env $(date -u +%T)" >> $STEPLOG
@@ -119,38 +118,26 @@ jobs:
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           {
             echo "SDK=$SDK"
-            echo "--- 顶层 ---"; ls "$SDK" 2>/dev/null || echo "(无)"
             echo "--- platforms ---"; ls "$SDK/platforms" 2>/dev/null || echo "(无)"
             echo "--- build-tools ---"; ls "$SDK/build-tools" 2>/dev/null || echo "(无)"
             echo "--- ndk ---"; ls "$SDK/ndk" 2>/dev/null || echo "(无)"
           } | tee /tmp/sdk-probe.log
 
-          NEED=""
-          [ -d "$SDK/platforms/android-35" ] || NEED="$NEED platforms;android-35"
-          [ -n "$(ls -d "$SDK"/build-tools/* 2>/dev/null)" ] || NEED="$NEED build-tools;35.0.0"
-          if [ -n "$NEED" ]; then
-            echo "补装:$NEED"
-            printf 'y\n%.0s' $(seq 1 60) | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-            "$SDK/cmdline-tools/latest/bin/sdkmanager" $NEED 2>&1 | tee -a /tmp/sdk-probe.log || true
-          fi
-
       - name: Locate NDK
         run: |
           echo "STEP ndk $(date -u +%T)" >> $STEPLOG
-          set -o pipefail
           SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-          NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
-
+          NDK_DIR=$(ls -d "$SDK"/ndk/27.* 2>/dev/null | sort -V | tail -1 || true)
           if [ -z "$NDK_DIR" ]; then
-            echo "未预装 NDK，安装 ..."
+            NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          if [ -z "$NDK_DIR" ]; then
+            echo "未预装 NDK，安装 r27 ..."
             printf 'y\n%.0s' $(seq 1 60) | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
             "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.3.13750724" 2>&1 | tee /tmp/ndk-install.log || true
             NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
           fi
-
-          if [ -z "$NDK_DIR" ]; then
-            echo "NDK 不可用"; exit 1
-          fi
+          [ -n "$NDK_DIR" ] || { echo "NDK 不可用"; exit 1; }
 
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$NDK_DIR" >> "$GITHUB_ENV"
@@ -164,8 +151,19 @@ jobs:
           go install golang.org/x/mobile/cmd/gomobile@latest 2>&1 | tee /tmp/gomobile-install.log
           go install golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee -a /tmp/gomobile-install.log
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          "$(go env GOPATH)/bin/gomobile" init 2>&1 | tee -a /tmp/gomobile-install.log || true
           go env -w GOFLAGS=-mod=mod
+
+      # 新版 gomobile 要求 x/mobile 是当前模块的 tool 依赖，
+      # 否则 bind 直接报 missing golang.org/x/mobile dependency。
+      # 只在 CI 工作区改 go.mod，不提交。
+      - name: Register x/mobile as tool dependency
+        run: |
+          echo "STEP go-get-tool $(date -u +%T)" >> $STEPLOG
+          set -o pipefail
+          go get -tool golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee /tmp/goget.log
+          echo "--- go.mod 头部 ---"
+          head -8 go.mod
+          grep -n "tool " go.mod || true
 
       - name: Build core AAR (gomobile bind)
         run: |
@@ -292,7 +290,7 @@ jobs:
             echo '```'
             cat $STEPLOG 2>/dev/null || echo "(无)"
             echo '```'
-            for f in /tmp/sdk-probe.log /tmp/ndk-install.log /tmp/gomobile-install.log /tmp/bind.log /tmp/test.log /tmp/gradle.log; do
+            for f in /tmp/sdk-probe.log /tmp/ndk-install.log /tmp/gomobile-install.log /tmp/goget.log /tmp/bind.log /tmp/test.log /tmp/gradle.log; do
               [ -f "$f" ] || continue
               echo ""
               echo "## $f"
