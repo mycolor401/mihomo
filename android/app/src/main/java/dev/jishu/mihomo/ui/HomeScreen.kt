@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.UiState
+import dev.jishu.mihomo.data.formatBytes
 
 @Composable
 fun HomeScreen(
@@ -226,16 +227,4 @@ private fun PowerDial(running: Boolean, onToggle: () -> Unit) {
             }
         }
     }
-}
-
-fun formatBytes(bytes: Long): String {
-    if (bytes < 1024) return "$bytes B"
-    val units = listOf("KB", "MB", "GB", "TB")
-    var value = bytes.toDouble() / 1024
-    var index = 0
-    while (value >= 1024 && index < units.lastIndex) {
-        value /= 1024
-        index++
-    }
-    return String.format("%.1f %s", value, units[index])
 }

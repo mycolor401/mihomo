@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.AppViewModel
 import dev.jishu.mihomo.data.ProfileMeta
 import dev.jishu.mihomo.data.UiState
+import dev.jishu.mihomo.data.formatBytes
 
 @Composable
 fun SettingsScreen(
