@@ -80,29 +80,64 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install NDK (gomobile 交叉编译需要)
+      # runner 镜像通常已预装 NDK，优先复用；没有再装。
+      # 不写死版本号：gomobile 只要求 NDK 里有可用的 clang toolchain。
+      - name: Locate / install NDK
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "ndk;27.0.12077973"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          set -o pipefail
+          {
+            echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            echo "--- sdk 目录 ---"
+            ls "$ANDROID_SDK_ROOT" 2>/dev/null || echo "(无法列出)"
+            echo "--- 已装 NDK ---"
+            ls "$ANDROID_SDK_ROOT/ndk" 2>/dev/null || echo "(无 ndk 目录)"
+          } | tee /tmp/ndk-probe.log
+
+          NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+
+          if [ -z "$NDK_DIR" ]; then
+            echo "未预装 NDK，开始安装 r27 ..."
+            printf 'y\n%.0s' $(seq 1 60) | sdkmanager --licenses >/dev/null 2>&1 || true
+            sdkmanager --install "ndk;27.0.12077973" 2>&1 | tee /tmp/ndk-install.log || true
+            NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          fi
+
+          if [ -z "$NDK_DIR" ]; then
+            {
+              echo "### NDK 不可用"
+              echo '```'
+              cat /tmp/ndk-probe.log
+              echo "--- install log ---"
+              tail -60 /tmp/ndk-install.log 2>/dev/null || echo "(无安装日志)"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "using NDK: $NDK_DIR"
+          ls "$NDK_DIR/toolchains/llvm/prebuilt" || true
 
       - name: Install gomobile
         run: |
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          go install golang.org/x/mobile/cmd/gobind@latest
+          set -o pipefail
+          go install golang.org/x/mobile/cmd/gomobile@latest 2>&1 | tee /tmp/gomobile-install.log
+          go install golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee -a /tmp/gomobile-install.log
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          gomobile init || true
+          "$(go env GOPATH)/bin/gomobile" init 2>&1 | tee -a /tmp/gomobile-install.log || true
           go env -w GOFLAGS=-mod=mod
 
       - name: Build core AAR (gomobile bind)
         run: |
+          set -o pipefail
           mkdir -p android/local-repo/dev/jishu/mihomocore/1.0.0
-          gomobile bind \
+          "$(go env GOPATH)/bin/gomobile" bind \
             -target=android/arm64 \
             -androidapi 21 \
             -o android/local-repo/dev/jishu/mihomocore/1.0.0/mihomocore-1.0.0.aar \
-            ./mobile
+            ./mobile 2>&1 | tee /tmp/bind.log
           ls -lh android/local-repo/dev/jishu/mihomocore/1.0.0/
 
       - name: Setup Gradle
@@ -110,8 +145,10 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Kotlin 编译 + JVM 单测（解析/格式化/转义）
-        run: gradle -p android --no-daemon testDebugUnitTest
+      - name: Kotlin 编译 + JVM 单测
+        run: |
+          set -o pipefail
+          gradle -p android --no-daemon testDebugUnitTest 2>&1 | tee /tmp/test.log
 
       - name: 单测报告
         if: always()
@@ -140,13 +177,14 @@ jobs:
 
       - name: Build release APK
         run: |
+          set -o pipefail
           gradle -p android --no-daemon assembleRelease \
             -PkeystorePath="$(pwd)/android/ci-release.jks" \
             -PkeystorePassword="mihomo-ci-pass" \
             -PkeyAlias="mihomo" \
             -PkeyPassword="mihomo-ci-pass" \
             -PappVersionName="${{ github.event.inputs.version_name || '1.0.0' }}" \
-            -PappVersionCode="${{ github.run_number }}"
+            -PappVersionCode="${{ github.run_number }}" 2>&1 | tee /tmp/gradle.log
 
       # ---------- 构建后校验：产物本身对不对 ----------
       - name: Verify APK (签名 / 包名 / VPN 声明 / ABI)
@@ -199,3 +237,23 @@ jobs:
           name: ci-release-keystore
           path: android/ci-release.jks
           retention-days: 30
+
+      # 失败时把各步骤日志尾部写进 run summary —— 公开仓库的 summary
+      # 是服务端渲染的，不登录也能直接看到，省去翻日志。
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          {
+            echo "## 构建失败诊断"
+            echo "- go: $(go version 2>/dev/null | cut -d' ' -f3)"
+            echo "- sdk: $ANDROID_SDK_ROOT"
+            echo "- ndk: ${ANDROID_NDK_HOME:-未设置}"
+            for f in /tmp/ndk-probe.log /tmp/ndk-install.log /tmp/gomobile-install.log /tmp/bind.log /tmp/test.log /tmp/gradle.log; do
+              [ -f "$f" ] || continue
+              echo ""
+              echo "### $f"
+              echo '```'
+              tail -80 "$f"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
