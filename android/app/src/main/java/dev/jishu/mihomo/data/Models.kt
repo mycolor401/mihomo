@@ -1,0 +1,65 @@
+package dev.jishu.mihomo.data
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class ProfileMeta(
+    val id: String,
+    val name: String,
+    val source: String = "local",
+    val url: String = "",
+    val updatedAt: Long = 0L,
+    val sizeBytes: Long = 0L,
+)
+
+@Serializable
+data class ProfileIndex(val items: List<ProfileMeta> = emptyList())
+
+object JsonHolder {
+    val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        encodeDefaults = true
+        prettyPrint = false
+    }
+}
+
+data class ProxyItem(
+    val name: String,
+    val type: String,
+    val delay: Int,
+    val alive: Boolean,
+)
+
+data class ProxyGroup(
+    val name: String,
+    val type: String,
+    val now: String,
+    val items: List<ProxyItem>,
+)
+
+data class LogLine(
+    val level: String,
+    val message: String,
+    val time: Long,
+)
+
+data class Traffic(
+    val up: Long = 0L,
+    val down: Long = 0L,
+    val connections: Int = 0,
+)
+
+data class UiState(
+    val running: Boolean = false,
+    val ready: Boolean = false,
+    val mode: String = "rule",
+    val coreVersion: String = "",
+    val groups: List<ProxyGroup> = emptyList(),
+    val currentProxy: String = "",
+    val traffic: Traffic = Traffic(),
+    val lastError: String? = null,
+    val busy: Boolean = false,
+    val startedAt: Long = 0L,
+)
