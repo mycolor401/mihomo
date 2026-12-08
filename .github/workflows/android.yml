@@ -24,6 +24,7 @@ concurrency:
 env:
   STEPLOG: /tmp/steps.log
   GO_VERSION: "1.26"
+  ABIS: "android/arm64,android/arm"
 
 jobs:
   verify:
@@ -88,10 +89,10 @@ jobs:
           git push || true
 
   build:
-    name: Build (arm64-v8a)
+    name: Build (arm64-v8a + armeabi-v7a)
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -142,7 +143,6 @@ jobs:
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$NDK_DIR" >> "$GITHUB_ENV"
           echo "using NDK: $NDK_DIR"
-          ls "$NDK_DIR/toolchains/llvm/prebuilt" || true
 
       - name: Install gomobile
         run: |
@@ -153,29 +153,25 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           go env -w GOFLAGS=-mod=mod
 
-      # 新版 gomobile 要求 x/mobile 是当前模块的 tool 依赖，
-      # 否则 bind 直接报 missing golang.org/x/mobile dependency。
-      # 只在 CI 工作区改 go.mod，不提交。
       - name: Register x/mobile as tool dependency
         run: |
           echo "STEP go-get-tool $(date -u +%T)" >> $STEPLOG
           set -o pipefail
           go get -tool golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee /tmp/goget.log
-          echo "--- go.mod 头部 ---"
-          head -8 go.mod
-          grep -n "tool " go.mod || true
+          grep -n "^tool " go.mod || true
 
-      - name: Build core AAR (gomobile bind)
+      - name: Build core AAR (arm64 + armv7)
         run: |
           echo "STEP bind $(date -u +%T)" >> $STEPLOG
           set -o pipefail
           mkdir -p android/local-repo/dev/jishu/mihomocore/1.0.0
           "$(go env GOPATH)/bin/gomobile" bind \
-            -target=android/arm64 \
+            -target="$ABIS" \
             -androidapi 21 \
             -o android/local-repo/dev/jishu/mihomocore/1.0.0/mihomocore-1.0.0.aar \
             ./mobile 2>&1 | tee /tmp/bind.log
           ls -lh android/local-repo/dev/jishu/mihomocore/1.0.0/
+          unzip -l android/local-repo/dev/jishu/mihomocore/1.0.0/mihomocore-1.0.0.aar | grep -E "jni/|\.so" || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -197,6 +193,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # 签名优先级：仓库 Secret > 仓库内固定 keystore > 临时生成
       - name: Prepare signing config
         id: signing
         run: |
@@ -205,6 +202,9 @@ jobs:
           if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/ci-release.jks
             echo "source=secret" >> "$GITHUB_OUTPUT"
+          elif [ -f .github/ci-release.jks.b64 ]; then
+            base64 -d .github/ci-release.jks.b64 > android/ci-release.jks
+            echo "source=repo" >> "$GITHUB_OUTPUT"
           else
             keytool -genkeypair -v \
               -keystore android/ci-release.jks \
@@ -213,6 +213,7 @@ jobs:
               -dname "CN=Mihomo Android CI, OU=Mobile, O=Mihomo, L=CN, S=CN, C=CN"
             echo "source=generated" >> "$GITHUB_OUTPUT"
           fi
+          keytool -list -keystore android/ci-release.jks -storepass mihomo-ci-pass | head -6
 
       - name: Build release APK
         run: |
@@ -226,7 +227,7 @@ jobs:
             -PappVersionName="${{ github.event.inputs.version_name || '1.0.0' }}" \
             -PappVersionCode="${{ github.run_number }}" 2>&1 | tee /tmp/gradle.log
 
-      - name: Verify APK (签名 / 包名 / VPN 声明 / ABI)
+      - name: Verify APK (签名 / 包名 / VPN 声明 / 双 ABI)
         run: |
           echo "STEP verify-apk $(date -u +%T)" >> $STEPLOG
           set -e
@@ -235,10 +236,11 @@ jobs:
           echo "APK: $APK"
           "$BT/apksigner" verify --verbose --print-certs "$APK"
           "$BT/aapt2" dump badging "$APK" | head -12
-          "$BT/aapt2" dump badging "$APK" | grep -q "package: name='dev.jishu.mihomo'" \
-            || { echo "包名不对"; exit 1; }
-          "$BT/aapt2" dump badging "$APK" | grep -q "native-code: 'arm64-v8a'" \
-            || { echo "缺少 arm64-v8a 原生库"; exit 1; }
+
+          BADGING=$("$BT/aapt2" dump badging "$APK")
+          echo "$BADGING" | grep -q "package: name='dev.jishu.mihomo'" || { echo "包名不对"; exit 1; }
+          echo "$BADGING" | grep -q "arm64-v8a" || { echo "缺少 arm64-v8a"; exit 1; }
+          echo "$BADGING" | grep -q "armeabi-v7a" || { echo "缺少 armeabi-v7a"; exit 1; }
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -q "MihomoVpnService" \
             || { echo "没有 VpnService 声明"; exit 1; }
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -q "BIND_VPN_SERVICE" \
@@ -254,7 +256,8 @@ jobs:
           for f in out/*.apk; do
             echo "- `$(basename "$f")` $(du -h "$f" | cut -f1)  sha256=$(sha256sum "$f" | cut -d' ' -f1)" >> $GITHUB_STEP_SUMMARY
           done
-          echo "- 签名来源: ${{ steps.signing.outputs.source }}" >> $GITHUB_STEP_SUMMARY
+          echo "- 签名来源: ${{ steps.signing.outputs.source }}（repo = 仓库内固定 keystore）" >> $GITHUB_STEP_SUMMARY
+          echo "- ABI: $ABIS" >> $GITHUB_STEP_SUMMARY
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -262,14 +265,6 @@ jobs:
           name: mihomo-android-apk
           path: out/*.apk
           if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload signing keystore (仅自动生成时)
-        if: steps.signing.outputs.source == 'generated'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-release-keystore
-          path: android/ci-release.jks
           retention-days: 30
 
       - name: Publish failure log

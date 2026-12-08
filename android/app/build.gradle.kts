@@ -19,8 +19,9 @@ android {
         versionCode = (project.findProperty("appVersionCode") ?: "1").toString().toInt()
         versionName = (project.findProperty("appVersionName") ?: "1.0.0").toString()
 
+        // 双架构：arm64 为主，armv7 兼容老旧设备
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
