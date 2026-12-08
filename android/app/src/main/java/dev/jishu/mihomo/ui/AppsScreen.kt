@@ -50,18 +50,9 @@ import dev.jishu.mihomo.data.AppViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class AppEntry(
-    val label: String,
-    val pkg: String,
-    val icon: ImageBitmap?,
-)
+/** 只带文本信息；图标在行内异步加载，避免一次性解码几百个 Drawable 卡首帧。 */
+private data class AppEntry(val label: String, val pkg: String)
 
-/**
- * 按应用分流。
- *
- * 名单只由这里选择，保存后立刻重启隧道生效 —— 内核侧 buildConfig 会用它
- * 覆写 tun.include-package / exclude-package（见 mobile/mobile.go）。
- */
 @Composable
 fun AppsScreen(vm: AppViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -88,32 +79,36 @@ fun AppsScreen(vm: AppViewModel, onBack: () -> Unit) {
     }
     val selectedCount = selected.count { it.value }
 
-    Column(Modifier.fillMaxSize().background(BgDark)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "返回", tint = TextPrimary)
+                Icon(
+                    Icons.Default.ArrowBack,
+                    contentDescription = "返回",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
             }
             Column(Modifier.weight(1f)) {
                 Text("按应用分流", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
                     "已选 $selectedCount 个 · 共 ${apps.size} 个应用",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             TextButton(onClick = {
                 vm.applySplit(mode, selected.filterValues { it }.keys)
                 onBack()
             }) {
-                Text("保存", color = Brand, fontWeight = FontWeight.SemiBold)
+                Text("保存", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
             }
         }
 
         SectionCard(Modifier.padding(horizontal = 16.dp)) {
-            Text("分流模式", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text("分流模式", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
             listOf(
                 "off" to "全量代理（不分流）",
@@ -127,7 +122,7 @@ fun AppsScreen(vm: AppViewModel, onBack: () -> Unit) {
                     RadioButton(
                         selected = mode == value,
                         onClick = { mode = value },
-                        colors = RadioButtonDefaults.colors(selectedColor = Brand),
+                        colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.primary),
                     )
                     Text(label, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -149,51 +144,75 @@ fun AppsScreen(vm: AppViewModel, onBack: () -> Unit) {
                 singleLine = true,
             )
             TextButton(onClick = { filtered.forEach { selected[it.pkg] = true } }) {
-                Text("全选", color = Brand)
+                Text("全选", color = MaterialTheme.colorScheme.primary)
             }
             TextButton(onClick = { selected.clear() }) {
-                Text("清空", color = TextSecondary)
+                Text("清空", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
             items(filtered, key = { it.pkg }) { app ->
-                val checked = selected[app.pkg] == true
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { selected[app.pkg] = !checked }
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (app.icon != null) {
-                        Image(
-                            bitmap = app.icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(36.dp),
-                        )
-                    } else {
-                        Spacer(Modifier.size(36.dp))
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(app.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                        Text(
-                            app.pkg,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                            maxLines = 1,
-                        )
-                    }
-                    Checkbox(
-                        checked = checked,
-                        onCheckedChange = { selected[app.pkg] = it },
-                        colors = CheckboxDefaults.colors(checkedColor = Brand, uncheckedColor = TextSecondary),
-                    )
-                }
+                AppRow(
+                    app = app,
+                    checked = selected[app.pkg] == true,
+                    onToggle = { selected[app.pkg] = selected[app.pkg] != true },
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun AppRow(app: AppEntry, checked: Boolean, onToggle: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AppIcon(app.pkg, Modifier.size(36.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(app.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            Text(
+                app.pkg,
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        Checkbox(
+            checked = checked,
+            onCheckedChange = { onToggle() },
+            colors = CheckboxDefaults.colors(
+                checkedColor = scheme.primary,
+                uncheckedColor = scheme.onSurfaceVariant,
+            ),
+        )
+    }
+}
+
+/** 图标按行懒加载：只有真正滚到可见的行才会去解码 Drawable。 */
+@Composable
+private fun AppIcon(pkg: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = pkg) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                context.packageManager.getApplicationIcon(pkg).toBitmap(72, 72).asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(bitmap = bmp, contentDescription = null, modifier = modifier)
+    } else {
+        Spacer(modifier)
     }
 }
 
@@ -211,7 +230,6 @@ private fun loadApps(context: Context): List<AppEntry> {
         AppEntry(
             label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName),
             pkg = info.packageName,
-            icon = runCatching { pm.getApplicationIcon(info).toBitmap(72, 72).asImageBitmap() }.getOrNull(),
         )
     }.sortedBy { it.label.lowercase() }
 }

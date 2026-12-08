@@ -24,8 +24,11 @@ import kotlinx.coroutines.withContext
 /**
  * 唯一的状态持有者：轮询核心 API、订阅核心日志流、执行用户动作。
  *
- * 状态分四路：运行状态 / 代理拓扑 / 活动连接（轮询得到）、日志（SSE 推送）、配置列表（本地）。
- * 解析逻辑全部在 Proxies.kt（纯函数，有 JVM 单测），这里只做调度。
+ * 流畅度相关的三条设计：
+ *  1. 流量/连接每 2s 拉一次；代理拓扑（可能几百个节点）降频到每 6s 一次，
+ *     用户手动操作后再强制刷新；
+ *  2. 状态更新做相等判断，数据没变就不发射，避免无谓重组；
+ *  3. 解析放在 Dispatchers.IO，主线程只负责重组。
  */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -55,6 +58,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val autoUpdate: Boolean get() = prefs.autoUpdate
     val dynamicColor: Boolean get() = prefs.dynamicColor
 
+    /** 轮询计数：用来把代理拓扑降到低频拉取。 */
+    private var tick = 0
+
     init {
         _profiles.value = store.profiles()
         _activeProfileId.value = prefs.activeProfileId
@@ -73,38 +79,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshAsync() {
-        viewModelScope.launch { refresh() }
+        viewModelScope.launch { refresh(forceProxies = true) }
     }
 
-    /** 一次 /connections 请求同时喂三个地方：流量数字、连接数、连接列表。 */
-    suspend fun refresh() = withContext(Dispatchers.IO) {
+    /**
+     * 拉一次状态。forceProxies=true 时必然刷新代理拓扑（用户刚切过节点/测过速）。
+     * 一次 /connections 同时喂：累计流量、连接数、连接列表。
+     */
+    suspend fun refresh(forceProxies: Boolean = false) = withContext(Dispatchers.IO) {
         val running = MihomoVpnService.active
         val err = MihomoVpnService.lastError
         if (!running) {
-            _state.update { it.copy(running = false, ready = true, lastError = err) }
-            _connections.value = emptyList()
+            _state.update { prev ->
+                if (!prev.running && prev.lastError == err) prev
+                else prev.copy(running = false, ready = true, lastError = err)
+            }
+            if (_connections.value.isNotEmpty()) _connections.value = emptyList()
             return@withContext
         }
 
-        val groups = parseProxies(api.call("/proxies").obj())
-        val mode = parseMode(api.call("/configs").obj(), prefs.mode)
+        tick++
+        val pullProxies = forceProxies || tick % PROXY_EVERY == 1 || _state.value.groups.isEmpty()
+
+        val groups = if (pullProxies) parseProxies(api.call("/proxies").obj()) else _state.value.groups
+        val mode = if (pullProxies) parseMode(api.call("/configs").obj(), prefs.mode) else _state.value.mode
         val connRoot = api.call("/connections").obj()
-        val current = groups.map { it.now }.firstOrNull { it.isNotEmpty() } ?: ""
+        val current = if (pullProxies) {
+            groups.map { it.now }.firstOrNull { it.isNotEmpty() } ?: ""
+        } else {
+            _state.value.currentProxy
+        }
 
         _connections.value = parseConnections(connRoot)
 
-        _state.update {
-            it.copy(
-                running = true,
-                ready = true,
-                mode = mode,
-                groups = groups,
-                currentProxy = current,
-                traffic = parseTraffic(connRoot),
-                lastError = err,
-                startedAt = prefs.lastStartAt,
-            )
-        }
+        val next = _state.value.copy(
+            running = true,
+            ready = true,
+            mode = mode,
+            groups = groups,
+            currentProxy = current,
+            traffic = parseTraffic(connRoot),
+            lastError = err,
+            startedAt = prefs.lastStartAt,
+        )
+        // 数据没变就不发射，省掉一次全屏重组
+        _state.update { prev -> if (prev == next) prev else next }
     }
 
     /* ---------- 日志 ---------- */
@@ -113,7 +132,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         state.map { it.running }.distinctUntilChanged().collectLatest { running ->
             if (!running) return@collectLatest
             api.logs(prefs.logLevelApi).collect { line ->
-                _logs.update { (listOf(line) + it).take(MAX_LOGS) }
+                _logs.update { list ->
+                    if (list.size >= MAX_LOGS) (listOf(line) + list.take(MAX_LOGS - 1)) else (listOf(line) + list)
+                }
             }
         }
     }
@@ -125,7 +146,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun select(group: String, name: String) {
         viewModelScope.launch(Dispatchers.IO) {
             api.call("/proxies/${urlPathEncode(group)}", "PUT", selectBody(name))
-            refresh()
+            refresh(forceProxies = true)
         }
     }
 
@@ -134,7 +155,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(mode = mode) }
         viewModelScope.launch(Dispatchers.IO) {
             api.call("/configs", "PATCH", modeBody(mode))
-            refresh()
+            refresh(forceProxies = true)
         }
     }
 
@@ -147,7 +168,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     api.call("/proxies/${urlPathEncode(item.name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
                 }
             }.awaitAll()
-            refresh()
+            refresh(forceProxies = true)
             _state.update { it.copy(busy = false) }
         }
     }
@@ -155,7 +176,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun testNode(name: String) {
         viewModelScope.launch(Dispatchers.IO) {
             api.call("/proxies/${urlPathEncode(name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
-            refresh()
+            refresh(forceProxies = true)
         }
     }
 
@@ -205,7 +226,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 重新下载某个订阅并热重载；当前正在用的那个会立即生效。 */
     fun refreshProfile(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(busy = true, lastError = null) }
@@ -251,7 +271,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 启动时按需刷新订阅（默认 6 小时过期），失败静默。 */
     private suspend fun autoUpdateIfNeeded() {
         if (!prefs.autoUpdate) return
         val id = prefs.activeProfileId ?: return
@@ -314,8 +333,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissError() = _state.update { it.copy(lastError = null) }
 
     companion object {
-        private const val POLL_INTERVAL = 1500L
-        private const val MAX_LOGS = 500
+        private const val POLL_INTERVAL = 2000L
+        /** 每 3 次轮询（约 6s）才重建一次代理拓扑 */
+        private const val PROXY_EVERY = 3
+        private const val MAX_LOGS = 200
         private const val TEST_URL = "http://www.gstatic.com/generate_204"
         private const val AUTO_UPDATE_INTERVAL = 6 * 60 * 60 * 1000L
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")
