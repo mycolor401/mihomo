@@ -15,7 +15,7 @@ on:
       - ".github/workflows/android.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-build-${{ github.ref }}
@@ -23,8 +23,7 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------
-  # 构建前闸门：Go 侧静态检查 + 单测。2 分钟内出结果，
-  # 挂了就不进 bind（省掉 20 分钟的交叉编译）。
+  # 构建前闸门：Go 侧静态检查 + 单测。
   # ---------------------------------------------------------------
   verify:
     name: Verify (go vet + go test)
@@ -43,13 +42,38 @@ jobs:
           cache: true
 
       - name: go vet
-        run: go vet ./mobile/...
+        run: go vet ./mobile/... 2>&1 | tee /tmp/vet.log
 
       - name: go test (绑定层)
-        run: go test -count=1 -v ./mobile/...
+        run: go test -count=1 -v ./mobile/... 2>&1 | tee /tmp/gotest.log
 
       - name: go build (整包编译，抓断链)
-        run: go build ./...
+        run: go build ./... 2>&1 | tee /tmp/gobuild.log
+
+      - name: Publish failure log
+        if: failure()
+        continue-on-error: true
+        run: |
+          mkdir -p ci-logs
+          {
+            echo "# verify 失败 @ $(date -u +%FT%TZ)"
+            echo "commit: $GITHUB_SHA"
+            echo "go: $(go version 2>&1)"
+            echo "runner: $RUNNER_OS $RUNNER_ARCH"
+            for f in /tmp/vet.log /tmp/gotest.log /tmp/gobuild.log; do
+              [ -f "$f" ] || continue
+              echo ""
+              echo "## $f"
+              echo '```'
+              tail -120 "$f"
+              echo '```'
+            done
+          } > ci-logs/verify-failure.md
+          git config user.name "ci-bot"
+          git config user.email "ci@users.noreply.github.com"
+          git add -f ci-logs/verify-failure.md
+          git commit -m "ci: verify failure log [skip ci]" || true
+          git push || true
 
   # ---------------------------------------------------------------
   # 构建：bind 核心 AAR → Kotlin 编译+单测 → release APK → 产物校验
@@ -80,8 +104,6 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      # runner 镜像通常已预装 NDK，优先复用；没有再装。
-      # 不写死版本号：gomobile 只要求 NDK 里有可用的 clang toolchain。
       - name: Locate / install NDK
         run: |
           set -o pipefail
@@ -92,33 +114,27 @@ jobs:
             ls "$ANDROID_SDK_ROOT" 2>/dev/null || echo "(无法列出)"
             echo "--- 已装 NDK ---"
             ls "$ANDROID_SDK_ROOT/ndk" 2>/dev/null || echo "(无 ndk 目录)"
+            echo "--- 已装 build-tools ---"
+            ls "$ANDROID_SDK_ROOT/build-tools" 2>/dev/null || echo "(无)"
           } | tee /tmp/ndk-probe.log
 
           NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
 
           if [ -z "$NDK_DIR" ]; then
-            echo "未预装 NDK，开始安装 r27 ..."
+            echo "未预装 NDK，尝试安装 r27 ..."
             printf 'y\n%.0s' $(seq 1 60) | sdkmanager --licenses >/dev/null 2>&1 || true
             sdkmanager --install "ndk;27.0.12077973" 2>&1 | tee /tmp/ndk-install.log || true
             NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
           fi
 
           if [ -z "$NDK_DIR" ]; then
-            {
-              echo "### NDK 不可用"
-              echo '```'
-              cat /tmp/ndk-probe.log
-              echo "--- install log ---"
-              tail -60 /tmp/ndk-install.log 2>/dev/null || echo "(无安装日志)"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+            echo "NDK 不可用"
             exit 1
           fi
 
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$NDK_DIR" >> "$GITHUB_ENV"
           echo "using NDK: $NDK_DIR"
-          ls "$NDK_DIR/toolchains/llvm/prebuilt" || true
 
       - name: Install gomobile
         run: |
@@ -186,29 +202,22 @@ jobs:
             -PappVersionName="${{ github.event.inputs.version_name || '1.0.0' }}" \
             -PappVersionCode="${{ github.run_number }}" 2>&1 | tee /tmp/gradle.log
 
-      # ---------- 构建后校验：产物本身对不对 ----------
       - name: Verify APK (签名 / 包名 / VPN 声明 / ABI)
         run: |
           set -e
           BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)
           APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
           echo "APK: $APK"
-
-          echo "--- 签名 ---"
           "$BT/apksigner" verify --verbose --print-certs "$APK"
-
-          echo "--- badging ---"
           "$BT/aapt2" dump badging "$APK" | head -12
-
-          echo "--- 断言 ---"
           "$BT/aapt2" dump badging "$APK" | grep -q "package: name='dev.jishu.mihomo'" \
             || { echo "包名不对"; exit 1; }
           "$BT/aapt2" dump badging "$APK" | grep -q "native-code: 'arm64-v8a'" \
-            || { echo "缺少 arm64-v8a 原生库（核心没打进去）"; exit 1; }
+            || { echo "缺少 arm64-v8a 原生库"; exit 1; }
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -q "MihomoVpnService" \
-            || { echo "Manifest 里没有 VpnService 声明"; exit 1; }
+            || { echo "没有 VpnService 声明"; exit 1; }
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -q "BIND_VPN_SERVICE" \
-            || { echo "VpnService 缺少 BIND_VPN_SERVICE 权限"; exit 1; }
+            || { echo "缺少 BIND_VPN_SERVICE"; exit 1; }
           echo "OK"
 
       - name: Collect artifacts
@@ -230,7 +239,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload signing keystore (仅自动生成时，便于后续复用签名)
+      - name: Upload signing keystore (仅自动生成时)
         if: steps.signing.outputs.source == 'generated'
         uses: actions/upload-artifact@v4
         with:
@@ -238,22 +247,31 @@ jobs:
           path: android/ci-release.jks
           retention-days: 30
 
-      # 失败时把各步骤日志尾部写进 run summary —— 公开仓库的 summary
-      # 是服务端渲染的，不登录也能直接看到，省去翻日志。
-      - name: Dump logs on failure
+      # 失败时把各步骤日志落成仓库文件（ci-logs/ 不在触发 paths 里，不会自激）
+      - name: Publish failure log
         if: failure()
+        continue-on-error: true
         run: |
+          mkdir -p ci-logs
           {
-            echo "## 构建失败诊断"
-            echo "- go: $(go version 2>/dev/null | cut -d' ' -f3)"
+            echo "# build 失败 @ $(date -u +%FT%TZ)"
+            echo ""
+            echo "- commit: $GITHUB_SHA"
+            echo "- run: $GITHUB_RUN_ID"
+            echo "- go: $(go version 2>&1)"
             echo "- sdk: $ANDROID_SDK_ROOT"
             echo "- ndk: ${ANDROID_NDK_HOME:-未设置}"
             for f in /tmp/ndk-probe.log /tmp/ndk-install.log /tmp/gomobile-install.log /tmp/bind.log /tmp/test.log /tmp/gradle.log; do
               [ -f "$f" ] || continue
               echo ""
-              echo "### $f"
+              echo "## $f"
               echo '```'
-              tail -80 "$f"
+              tail -150 "$f"
               echo '```'
             done
-          } >> "$GITHUB_STEP_SUMMARY"
+          } > ci-logs/build-failure.md
+          git config user.name "ci-bot"
+          git config user.email "ci@users.noreply.github.com"
+          git add -f ci-logs/build-failure.md
+          git commit -m "ci: build failure log [skip ci]" || true
+          git push || true
