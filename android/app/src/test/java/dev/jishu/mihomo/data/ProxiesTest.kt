@@ -7,10 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * /proxies 解析的回归测试。
+ * /proxies 与 /connections 解析的回归测试。
  *
- * 这里的输入就是在真机上抓的核心返回片段，字段少一个都会让代理页空白，
- * 所以每个 case 都对应一种真实见过的返回形态。
+ * 输入是抓包得到的真实返回片段，字段少一个都会让页面空白。
  */
 class ProxiesTest {
 
@@ -37,9 +36,7 @@ class ProxiesTest {
         assertEquals("Selector", group.type)
         assertEquals("HK 01", group.now)
         assertEquals(2, group.items.size)
-        // 延迟取 history 最后一条，不是第一条
         assertEquals(98, group.items.first { it.name == "HK 01" }.delay)
-        // 没有 history 的节点延迟是 0（未测），不该被当成超时
         assertEquals(0, group.items.first { it.name == "JP 01" }.delay)
     }
 
@@ -125,5 +122,43 @@ class ProxiesTest {
         assertEquals("rule", parseMode(null, "rule"))
         assertEquals("global", parseMode(root("""{"mode":"global"}"""), "rule"))
         assertEquals(0L, parseTraffic(null).up)
+    }
+
+    @Test
+    fun `解析连接明细`() {
+        val json = root(
+            """
+            {"connections":[
+              {"id":"a1","metadata":{"host":"www.google.com","destinationIP":"142.250.1.1","destinationPort":"443","network":"tcp"},
+               "upload":100,"download":2000,"chains":["节点选择","HK 01"],"rule":"GeoSite","rulePayload":"google"},
+              {"id":"a2","metadata":{"destinationIP":"1.1.1.1","destinationPort":"53","network":"udp"},
+               "upload":5,"download":10,"chains":["DIRECT"],"rule":"Match"}
+            ]}
+            """.trimIndent(),
+        )
+
+        val list = parseConnections(json)
+        assertEquals(2, list.size)
+
+        val first = list.first { it.id == "a1" }
+        assertEquals("www.google.com", first.host)
+        assertEquals("142.250.1.1:443", first.destination)
+        assertEquals("tcp", first.network)
+        assertEquals(listOf("节点选择", "HK 01"), first.chains)
+        assertEquals("GeoSite google", first.rule)
+        assertEquals(100L, first.upload)
+
+        // 没有 host 时用 IP:port 兜底，避免列表出现空行
+        val second = list.first { it.id == "a2" }
+        assertEquals("1.1.1.1:53", second.host)
+        assertEquals("", second.destination)
+    }
+
+    @Test
+    fun `连接列表空与残缺输入`() {
+        assertTrue(parseConnections(null).isEmpty())
+        assertTrue(parseConnections(root("{}")).isEmpty())
+        // 缺 id 的条目直接丢弃
+        assertTrue(parseConnections(root("""{"connections":[{"metadata":{}}]}""")).isEmpty())
     }
 }

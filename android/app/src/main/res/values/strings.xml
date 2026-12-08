@@ -4,4 +4,5 @@
     <string name="channel_vpn_desc">保持代理内核运行</string>
     <string name="notification_title">Mihomo 运行中</string>
     <string name="notification_stop">断开</string>
+    <string name="tile_label">Mihomo</string>
 </resources>

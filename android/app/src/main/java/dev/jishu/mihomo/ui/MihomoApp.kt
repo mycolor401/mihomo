@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -43,6 +44,7 @@ private data class Tab(val label: String, val icon: ImageVector)
 private val TABS = listOf(
     Tab("概览", Icons.Default.Home),
     Tab("代理", Icons.Default.List),
+    Tab("连接", Icons.Default.Share),
     Tab("配置", Icons.Default.Settings),
 )
 
@@ -52,6 +54,7 @@ fun MihomoApp(vm: AppViewModel, onToggle: () -> Unit) {
     val logs by vm.logs.collectAsStateWithLifecycle()
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val activeId by vm.activeProfileId.collectAsStateWithLifecycle()
+    val connections by vm.connections.collectAsStateWithLifecycle()
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showLogs by remember { mutableStateOf(false) }
@@ -99,6 +102,14 @@ fun MihomoApp(vm: AppViewModel, onToggle: () -> Unit) {
                         state = state,
                         onSelect = vm::select,
                         onTestGroup = vm::testGroup,
+                        onRefresh = vm::refreshAsync,
+                    )
+
+                    2 -> ConnectionsScreen(
+                        running = state.running,
+                        connections = connections,
+                        onClose = vm::closeConnection,
+                        onCloseAll = vm::closeAllConnections,
                         onRefresh = vm::refreshAsync,
                     )
 
