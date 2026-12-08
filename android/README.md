@@ -5,8 +5,20 @@ mihomo（原 Clash.Meta）内核的 Android 图形前端。核心一行不改，
 
 - 内核：本仓库的 `Meta` 分支（Go）
 - 界面：Kotlin 2.0 + Jetpack Compose（Material 3）
-- 最低系统：Android 8.0（API 26），**仅 arm64-v8a**
-- 权限：**不需要 root**，走系统 `VpnService`
+- 最低系统：Android 8.0（API 26），**不需要 root**，走系统 `VpnService`
+- ABI：`arm64-v8a` + `armeabi-v7a`
+
+## 功能
+
+| 页面 | 能力 |
+|---|---|
+| 概览 | 电源环开关、上下行/连接数、规则·全局·直连切换、当前节点、错误提示 |
+| 代理 | 策略组列表（支持嵌套组）、并发测速、节点切换、延迟分级配色 |
+| 连接 | 活动连接明细（host / 规则 / 链路 / 流量），单条或全部断开 |
+| 配置 | 订阅导入、手动刷新、自动更新（6 小时）、TUN 栈 / MTU / 日志级别 |
+| 按应用分流 | 只代理或排除指定应用（从配置页进入） |
+| 快捷设置磁贴 | 下拉通知栏一键开关（首次需在 App 内授权 VPN） |
+| 日志面板 | 核心 `/logs` SSE 流，按级别着色，最多 500 条 |
 
 ## 它是怎么跑起来的
 
@@ -30,7 +42,7 @@ mihomo（原 Clash.Meta）内核的 Android 图形前端。核心一行不改，
 └───────────────────────────────────────────────┘
 ```
 
-三个关键约定：
+三条关键约定：
 
 1. **TUN 只由 App 建**：`VpnService.Builder` 负责地址、路由、DNS，核心只在拿到的 fd 上收发。
    核心里的 `auto-route` / `auto-detect-interface` 强制关闭 —— 普通应用没有改系统路由的权限。
@@ -43,44 +55,55 @@ mihomo（原 Clash.Meta）内核的 Android 图形前端。核心一行不改，
 
 ```
 mobile/mobile.go                 gomobile 绑定层（Init / Load / Stop / Version）
+mobile/mobile_test.go            绑定层单测（配置注入、分流、默认值）
 android/                         Android 工程（独立 Gradle 根）
   app/src/main/java/dev/jishu/mihomo/
     core/Core.kt                 绑定层封装
     vpn/MihomoVpnService.kt      TUN 建立、前台服务、生命周期
-    data/                        Prefs / ConfigStore / ClashApi / AppViewModel
-    ui/                          Compose 界面（概览 / 代理 / 配置 / 日志）
+    tile/MihomoTileService.kt    快捷设置磁贴
+    data/                        Prefs / ConfigStore / ClashApi / AppViewModel / 解析
+    ui/                          Compose 界面（概览/代理/连接/配置/应用分流/日志）
+  app/src/test/                  JVM 单测（JSON 解析、请求体转义、流量格式化）
   local-repo/                    本地 maven 仓库，放 gomobile 产物（不入库）
-.github/workflows/android.yml    CI：gomobile bind + gradle assembleRelease
+.github/workflows/android.yml    CI：verify → bind → test → assembleRelease → 校验
+.github/workflows/release.yml    tag 触发：复用 android.yml 并发 Release
+.github/ci-release.jks.b64       固定签名 keystore（CI 无 Secret 时使用）
 ```
 
-## 本地/CI 构建
+## 构建与发版
 
-CI（推荐）：push 到 `Meta` 分支的 `android/**` 或 `mobile/**`，或手动触发
-`Actions → Build Android APK → Run workflow`，产物在该次运行的 Artifacts 里。
-
-手动构建需要：
+**发版**：打一个 `v*` 的 tag 即可，`release.yml` 会调用 `android.yml` 完整构建，
+校验 APK 通过后自动创建 Release 并把 APK 挂上去。
 
 ```bash
-# 1. 核心 AAR
-go install golang.org/x/mobile/cmd/gomobile@latest && gomobile init
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+也可以手动触发 `Actions → Build Android APK → Run workflow`（只出 artifact，不发 Release）。
+
+**签名**：优先级 `secrets.ANDROID_KEYSTORE_BASE64` → `.github/ci-release.jks.b64` → 临时生成。
+固定签名是覆盖升级的前提。仓库内那份是公开的，自用没问题；要分发请换成自己的 keystore 塞进 Secret。
+
+**本地构建**需要 Go 1.26 + NDK r27 + JDK 17：
+
+```bash
+go install golang.org/x/mobile/cmd/gomobile@latest
+go install golang.org/x/mobile/cmd/gobind@latest
+go get -tool golang.org/x/mobile/cmd/gobind@latest   # 新版 gomobile 必需
 mkdir -p android/local-repo/dev/jishu/mihomocore/1.0.0
-gomobile bind -target=android/arm64 -androidapi 21 \
+gomobile bind -target=android/arm64,android/arm -androidapi 21 \
   -o android/local-repo/dev/jishu/mihomocore/1.0.0/mihomocore-1.0.0.aar ./mobile
 
-# 2. APK
 gradle -p android assembleRelease \
   -PkeystorePath=/abs/path/your.jks -PkeystorePassword=*** \
   -PkeyAlias=*** -PkeyPassword=***
 ```
 
-未提供 `keystorePath` 时 release 为未签名产物（可 `assembleDebug` 直接装）。
-
 ## 已知限制
 
-- 只编 arm64-v8a（省一半构建时间，覆盖现有设备足够）。
-- TUN 转发依赖内核 `sing-tun`，`system` 栈在部分厂商内核上可能需要切 `gvisor`。
-- 不支持「只代理部分应用」的图形选择（`include-package` 得自己在配置里写，核心支持）。
 - 订阅下载走 App 自己的网络栈（不经隧道），机场有 IP 白名单时需要注意。
+- `system` 栈在部分厂商内核上可能不稳，可切 `gvisor`。
+- 磁贴首次点击只能把用户带回 App 授权，之后才能一键开关。
 
 ## 许可证
 
