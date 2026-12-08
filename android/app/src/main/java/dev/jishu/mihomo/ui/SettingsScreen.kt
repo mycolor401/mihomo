@@ -1,5 +1,6 @@
 package dev.jishu.mihomo.ui
 
+import android.os.Build
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,7 +35,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -50,6 +50,7 @@ fun SettingsScreen(
     profiles: List<ProfileMeta>,
     activeProfileId: String?,
     onOpenApps: () -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
     var mtuText by rememberSaveable { mutableStateOf(vm.mtu.toString()) }
@@ -66,7 +67,7 @@ fun SettingsScreen(
 
         /* ---------- 订阅 ---------- */
         SectionCard {
-            Text("订阅", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text("订阅", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = url,
@@ -89,7 +90,7 @@ fun SettingsScreen(
 
             if (profiles.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
-                HorizontalDivider(color = OutlineDim)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
@@ -97,21 +98,21 @@ fun SettingsScreen(
                         Text(
                             "启动时若超过 6 小时则重新拉取",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Switch(
                         checked = vm.autoUpdate,
                         onCheckedChange = vm::setAutoUpdate,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Brand,
-                            checkedTrackColor = Color(0xFF13323A),
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
                         ),
                     )
                 }
                 profiles.forEach { profile ->
                     Spacer(Modifier.height(8.dp))
-                    HorizontalDivider(color = OutlineDim)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
@@ -119,13 +120,13 @@ fun SettingsScreen(
                                 profile.name,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
-                                color = if (profile.id == activeProfileId) Brand else TextPrimary,
+                                color = if (profile.id == activeProfileId) Brand else MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
                                 "${formatBytes(profile.sizeBytes)} · " +
                                     (if (profile.id == activeProfileId) "使用中" else "未启用"),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (profile.source == "url") {
@@ -133,14 +134,18 @@ fun SettingsScreen(
                                 onClick = { vm.refreshProfile(profile.id) },
                                 enabled = !state.busy,
                             ) {
-                                Text("刷新", color = TextSecondary)
+                                Text("刷新", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         TextButton(onClick = { vm.activateProfile(profile.id) }) {
                             Text(if (profile.id == activeProfileId) "重新应用" else "启用", color = Brand)
                         }
                         IconButton(onClick = { vm.deleteProfile(profile.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "删除", tint = TextSecondary)
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "删除",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -151,7 +156,7 @@ fun SettingsScreen(
 
         /* ---------- 内核 ---------- */
         SectionCard {
-            Text("内核", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text("内核", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(10.dp))
 
             Text("TUN 栈", style = MaterialTheme.typography.bodyMedium)
@@ -223,7 +228,7 @@ fun SettingsScreen(
                             else -> "全量代理"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Text("进入", color = Brand, style = MaterialTheme.typography.labelLarge)
@@ -232,9 +237,40 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(14.dp))
 
+        /* ---------- 外观 ---------- */
+        SectionCard {
+            Text("外观", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("跟随壁纸取色", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            "Material You，关闭则用青蓝品牌色"
+                        } else {
+                            "需要 Android 12 及以上，当前为品牌色"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = vm.dynamicColor,
+                    onCheckedChange = onDynamicColorChange,
+                    enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    ),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
         /* ---------- 关于 ---------- */
         SectionCard {
-            Text("关于", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text("关于", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
             InfoRow("核心", state.coreVersion.ifBlank { "未加载" })
             InfoRow("控制接口", "127.0.0.1:9090")
@@ -249,15 +285,20 @@ fun SettingsScreen(
 @Composable
 private fun InfoRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
-        Text(value, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
 @Composable
 private fun chipColors() = FilterChipDefaults.filterChipColors(
-    selectedContainerColor = Color(0xFF13323A),
-    selectedLabelColor = Brand,
-    containerColor = SurfaceDark2,
-    labelColor = TextSecondary,
+    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
 )

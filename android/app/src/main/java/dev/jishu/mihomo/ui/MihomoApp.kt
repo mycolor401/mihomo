@@ -1,6 +1,7 @@
 package dev.jishu.mihomo.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -49,7 +50,11 @@ private val TABS = listOf(
 )
 
 @Composable
-fun MihomoApp(vm: AppViewModel, onToggle: () -> Unit) {
+fun MihomoApp(
+    vm: AppViewModel,
+    onToggle: () -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
+) {
     val state by vm.state.collectAsStateWithLifecycle()
     val logs by vm.logs.collectAsStateWithLifecycle()
     val profiles by vm.profiles.collectAsStateWithLifecycle()
@@ -64,7 +69,10 @@ fun MihomoApp(vm: AppViewModel, onToggle: () -> Unit) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp,
+                ) {
                     TABS.forEachIndexed { index, item ->
                         NavigationBarItem(
                             selected = tab == index,
@@ -77,11 +85,11 @@ fun MihomoApp(vm: AppViewModel, onToggle: () -> Unit) {
                                 )
                             },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Brand,
-                                selectedTextColor = Brand,
-                                indicatorColor = Color(0xFF13252B),
-                                unselectedIconColor = TextSecondary,
-                                unselectedTextColor = TextSecondary,
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             ),
                         )
                     }
@@ -119,6 +127,7 @@ fun MihomoApp(vm: AppViewModel, onToggle: () -> Unit) {
                         profiles = profiles,
                         activeProfileId = activeId,
                         onOpenApps = { showApps = true },
+                        onDynamicColorChange = onDynamicColorChange,
                     )
                 }
             }
@@ -139,7 +148,7 @@ fun MihomoApp(vm: AppViewModel, onToggle: () -> Unit) {
     }
 }
 
-/** 通用小卡片：深色底 + 24dp 圆角，构成整个界面的基本块。 */
+/** 通用小卡片：实心底 + 1dp 描边，浅色下靠描边分层，深色下靠色阶分层。 */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
@@ -149,18 +158,24 @@ fun SectionCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
-            .background(SurfaceDark)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(24.dp))
             .padding(18.dp),
         content = content,
     )
 }
 
 @Composable
-fun StatCell(label: String, value: String, modifier: Modifier = Modifier, accent: Color = TextPrimary) {
+fun StatCell(label: String, value: String, modifier: Modifier = Modifier, accent: Color? = null) {
     Column(modifier = modifier) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(4.dp))
-        Text(value, style = MaterialTheme.typography.titleMedium, color = accent, fontWeight = FontWeight.SemiBold)
+        Text(
+            value,
+            style = MaterialTheme.typography.titleMedium,
+            color = accent ?: MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
