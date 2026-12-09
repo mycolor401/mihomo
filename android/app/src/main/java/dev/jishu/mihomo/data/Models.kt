@@ -82,6 +82,8 @@ data class UiState(
     val traffic: Traffic = Traffic(),
     val logs: List<LogLine> = emptyList(),
     val lastError: String? = null,
+    /** 内核启动失败的具体原因，与 VPN 连接错误分开存，避免被轮询清掉 */
+    val coreError: String? = null,
     /** 导入/切换订阅后的即时反馈，例如「已导入 42 个节点 · 2 个分组」 */
     val importHint: String? = null,
     val busy: Boolean = false,
