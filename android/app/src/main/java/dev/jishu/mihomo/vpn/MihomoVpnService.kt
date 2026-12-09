@@ -49,6 +49,7 @@ class MihomoVpnService : VpnService() {
                 // 连接尚未建立就被取消：直接收尾，不建 TUN
                 scope.launch {
                     active = false
+                    starting = false
                     stopForegroundCompat()
                     stopSelf()
                 }
@@ -62,6 +63,9 @@ class MihomoVpnService : VpnService() {
 
     private fun runTunnel() {
         if (active) return
+        // 先置位，再干活：这样 ViewModel 的 preloadCore / reloadWithoutTun
+        // 在整个建网过程中都不会插进来写无 TUN 配置
+        starting = true
         var pfd: ParcelFileDescriptor? = null
         try {
             val prefs = Prefs(this)
@@ -77,6 +81,7 @@ class MihomoVpnService : VpnService() {
             tun = pfd
 
             Core.init(homeDirOf(this))
+            Core.startLog(java.io.File(homeDirOf(this), "core.log").absolutePath)
             Core.load(
                 config.absolutePath,
                 pfd.fd,
@@ -104,6 +109,8 @@ class MihomoVpnService : VpnService() {
             tun = null
             stopForegroundCompat()
             stopSelf()
+        } finally {
+            starting = false
         }
     }
 
@@ -292,6 +299,10 @@ class MihomoVpnService : VpnService() {
         @Volatile
         var active: Boolean = false
             private set
+
+        /** 正在建立 TUN。ViewModel 读它，避免建网期间写入无 TUN 配置把隧道覆盖掉。 */
+        @Volatile
+        var starting: Boolean = false
 
         @Volatile
         var lastError: String? = null
