@@ -3,7 +3,7 @@
 // 架构约定：
 //   - TUN 由 Android 侧的 VpnService 建立，App 把 ParcelFileDescriptor 的 fd 交给核心；
 //   - 核心不申请网络、不改系统路由，只在给定的 fd 上收发流量（sing-tun 直接接管）；
-//   - 所有业务数据走核心内置的 RESTful API，UI 通过 127.0.0.1:9090 访问。
+//   - 所有业务数据走核心内置的 RESTful API，UI 通过回环地址访问。
 package mihomo
 
 import (
@@ -19,9 +19,6 @@ import (
 	"github.com/metacubex/mihomo/log"
 )
 
-// DefaultController 是内嵌 RESTful API 的监听地址，固定回环，安全由 secret 保证。
-const DefaultController = "127.0.0.1:9090"
-
 // 分流的三种形态，与 App 侧选项一致。
 const (
 	SplitOff     = "off"
@@ -30,6 +27,10 @@ const (
 )
 
 const testURL = "http://www.gstatic.com/generate_204"
+
+// DefaultController 是兜底监听地址。实际端口由 App 侧动态挑选，
+// 因为 9090 是 Clash 系客户端的默认端口，同时开着别的客户端会绑不上。
+const DefaultController = "127.0.0.1:19090"
 
 var (
 	mu      sync.Mutex
@@ -90,7 +91,12 @@ func CountProxies(configPath string) string {
 }
 
 // Load 装载配置并启动核心。
-func Load(configPath string, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string) error {
+//
+// controller  RESTful API 监听地址，形如 "127.0.0.1:19090"。
+//             端口由 App 侧动态挑选 —— 9090 是 Clash 系客户端的默认端口，
+//             同时开着别的客户端时会绑不上，而 ApplyConfig 不会因此返回错误，
+//             表现为「内核显示就绪但所有 API 都是空」。
+func Load(configPath string, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string, controller string) error {
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -99,7 +105,7 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 		return err
 	}
 
-	out, err := buildConfig(raw, tunFd, stack, mtu, secret, splitMode, packages)
+	out, err := buildConfig(raw, tunFd, stack, mtu, secret, splitMode, packages, controller)
 	if err != nil {
 		return err
 	}
@@ -111,8 +117,8 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 
 	executor.ApplyConfig(cfg, true)
 	started = true
-	log.Infoln("[APP] mihomo loaded: tunFd=%d stack=%s mtu=%d split=%s(%d pkgs)",
-		tunFd, stack, mtu, splitMode, len(splitPackages(packages)))
+	log.Infoln("[APP] mihomo loaded: tunFd=%d stack=%s mtu=%d split=%s(%d pkgs) controller=%s",
+		tunFd, stack, mtu, splitMode, len(splitPackages(packages)), controller)
 	return nil
 }
 
@@ -137,13 +143,7 @@ func splitPackages(packages string) []string {
 // buildConfig 把 App 侧的原始配置与运行时参数合成最终配置。
 //
 // 纯函数，不碰文件系统、不启动任何东西 —— 单测直接打这里。
-// 约束：
-//  1. external-controller 必须是回环地址；
-//  2. TUN 接管的是 App 给的 fd，auto-route / auto-detect-interface 必须关；
-//  3. TUN 模式下必须有 DNS，否则 53 被 hijack 后无解析器；
-//  4. 分流名单只能来自 App 的 UI；
-//  5. 有节点但没分组时必须补默认分组，否则客户端按分组渲染会看到空列表。
-func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string) ([]byte, error) {
+func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string, controller string) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, err
@@ -152,7 +152,10 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 		doc = map[string]any{}
 	}
 
-	doc["external-controller"] = DefaultController
+	if controller == "" {
+		controller = DefaultController
+	}
+	doc["external-controller"] = controller
 	if secret != "" {
 		doc["secret"] = secret
 	} else {
@@ -220,12 +223,6 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 }
 
 // ensureGroups 在缺少 proxy-groups 时补一组默认分组。
-//
-// 很多订阅只给 proxies 不给 proxy-groups（或改用 proxy-providers），
-// 客户端按分组渲染就会显示为空。这里按节点列表补两个组：
-//   - 自动选择（url-test）：自动挑最快节点
-//   - 节点选择（select）：手动挑
-// 并确保至少有一条 MATCH 规则指向它，否则流量不会走代理。
 func ensureGroups(doc map[string]any) {
 	if groups, ok := doc["proxy-groups"].([]any); ok && len(groups) > 0 {
 		ensureRules(doc, firstGroupName(groups))
@@ -236,7 +233,7 @@ func ensureGroups(doc map[string]any) {
 	providerNames := providerKeys(doc)
 
 	if len(names) == 0 && len(providerNames) == 0 {
-		return // 真的是空配置，不伪造
+		return
 	}
 
 	if len(names) > 0 {
@@ -286,7 +283,7 @@ func ensureRules(doc map[string]any, target string) {
 		return
 	}
 	if rules, ok := doc["rules"].([]any); ok && len(rules) > 0 {
-		return // 已有规则就尊重用户的
+		return
 	}
 	doc["rules"] = []any{"GEOIP,CN,DIRECT", "MATCH," + target}
 }
