@@ -72,7 +72,8 @@ class MihomoVpnService : VpnService() {
             prefs.controllerPort = port
             controllerPort = port
 
-            pfd = buildTun(prefs.mtu)
+            // 分流在系统层做（见 buildTun），这里把名单一并传进去
+            pfd = buildTun(prefs.mtu, prefs.splitMode, splitPackages(prefs.splitPackages))
             tun = pfd
 
             Core.init(homeDirOf(this))
@@ -82,8 +83,10 @@ class MihomoVpnService : VpnService() {
                 prefs.tunStack,
                 prefs.mtu,
                 prefs.secret,
-                prefs.splitMode,
-                prefs.splitPackages,
+                // 分流已在 VpnService.Builder 层完成，内核侧不再按 uid 过滤：
+                // 两边都做会重复，且内核拿不到已进 TUN 之外的包，多一层反而容易丢包
+                "off",
+                "",
                 "127.0.0.1:$port",
             )
 
@@ -104,7 +107,19 @@ class MihomoVpnService : VpnService() {
         }
     }
 
-    private fun buildTun(mtu: Int): ParcelFileDescriptor {
+    /**
+     * 建立 TUN。
+     *
+     * 分流必须在 VpnService.Builder 层做，不能只靠内核的 include-package：
+     * 内核的 include/exclude 是按 uid 过滤**已进入 TUN 的流量**，但 DNS 服务器
+     * 和全局路由一旦设上，全机的 DNS 都会被劫持进 TUN。只代理部分应用时，
+     * 未选中应用的 DNS 查询进来后被内核丢弃，表现为「连上 VPN 就全机断网、
+     * 报 Unable to resolve host」。
+     *
+     * 用 addAllowedApplication / addDisallowedApplication 让系统层面就只把
+     * 目标应用的流量路由进 TUN，其余应用完全不受影响。
+     */
+    private fun buildTun(mtu: Int, splitMode: String, packages: List<String>): ParcelFileDescriptor {
         val builder = Builder()
             .setSession("Chuanyun")
             .setMtu(mtu)
@@ -116,8 +131,35 @@ class MihomoVpnService : VpnService() {
             .addDnsServer(DNS_V6)
             .setBlocking(false)
 
-        // 自身流量绕过 VPN：核心出站与 UI 请求 127.0.0.1 都不进 tun
-        runCatching { builder.addDisallowedApplication(packageName) }
+        val targets = packages.filter { it.isNotBlank() && it != packageName }
+
+        when {
+            // 只代理选中应用：系统只把这些应用的路由进 TUN，其余应用照常走本机网络
+            splitMode == "include" && targets.isNotEmpty() -> {
+                targets.forEach { pkg ->
+                    runCatching { builder.addAllowedApplication(pkg) }
+                        .onFailure { Log.w(TAG, "addAllowedApplication($pkg) 失败", it) }
+                }
+                // 自身不在允许列表里，自然不会进 TUN，无需再 disallowed
+                Log.i(TAG, "TUN 仅代理 ${targets.size} 个应用")
+            }
+
+            // 排除选中应用：其余全部进 TUN
+            splitMode == "exclude" && targets.isNotEmpty() -> {
+                targets.forEach { pkg ->
+                    runCatching { builder.addDisallowedApplication(pkg) }
+                        .onFailure { Log.w(TAG, "addDisallowedApplication($pkg) 失败", it) }
+                }
+                runCatching { builder.addDisallowedApplication(packageName) }
+                Log.i(TAG, "TUN 排除 ${targets.size} 个应用")
+            }
+
+            // 全量代理
+            else -> {
+                runCatching { builder.addDisallowedApplication(packageName) }
+                Log.i(TAG, "TUN 全量代理")
+            }
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -223,6 +265,15 @@ class MihomoVpnService : VpnService() {
             .addAction(0, getString(R.string.notification_stop), stop)
             .build()
     }
+
+    /**
+     * 把逗号分隔的包名整理成列表。
+     *
+     * 注意这里只做解析，不判断合法性 —— 应用被卸载后包名仍在列表里，
+     * addAllowedApplication 会抛 NameNotFoundException，调用处已 runCatching 兜住。
+     */
+    private fun splitPackages(raw: String): List<String> =
+        raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
     companion object {
         private const val TAG = "MihomoVpn"
