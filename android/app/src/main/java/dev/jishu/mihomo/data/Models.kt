@@ -76,6 +76,9 @@ data class UiState(
     val connecting: Boolean = false,
     val ready: Boolean = false,
     val mode: String = "rule",
+    /** 分流模式与选中应用：概览副标题要实时反映「只代理 N 个应用」 */
+    val splitMode: String = "off",
+    val splitPackages: String = "",
     val coreVersion: String = "",
     val groups: List<ProxyGroup> = emptyList(),
     val currentProxy: String = "",
