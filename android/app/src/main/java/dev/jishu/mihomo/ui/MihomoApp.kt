@@ -128,7 +128,6 @@ fun MihomoApp(
                         connections = connections,
                         onClose = vm::closeConnection,
                         onCloseAll = vm::closeAllConnections,
-                        onRefresh = vm::refreshAsync,
                     )
 
                     else -> SettingsScreen(
