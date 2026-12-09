@@ -4,8 +4,10 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.jishu.mihomo.core.Core
+import dev.jishu.mihomo.core.PortPicker
 import dev.jishu.mihomo.vpn.MihomoVpnService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
@@ -24,14 +26,31 @@ import kotlinx.coroutines.withContext
 /**
  * 唯一的状态持有者：轮询核心 API、订阅核心日志流、执行用户动作。
  *
- * 内核常驻：App 一启动就以无 TUN 模式装载配置，没连 VPN 也能看节点、测速；
- * 点连接时再用真实 fd 重载成 TUN，断开时降级回无 TUN。
+ * 两条关键设计（参考 Clash Meta 的做法）：
+ *  1. 控制端口不写死 9090 —— 那是 Clash 系的默认端口，同时开着别的客户端会绑不上，
+ *     而核心此时不报错，表现为「就绪但没有节点」。端口由 PortPicker 挑，存在 Prefs。
+ *  2. 内核是否就绪以「API 真的有响应」为准，不是「调用过 load」。
  */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val prefs = Prefs(app)
     private val store = ConfigStore(app)
-    private val api = ClashApi(prefs.secret)
+
+    /** 端口变化时重建 API 客户端。 */
+    private var apiPort: Int = 0
+    private var api: ClashApi = ClashApi(prefs.secret, prefs.controllerPort.takeIf { it > 0 } ?: 19090)
+        .also { apiPort = prefs.controllerPort.takeIf { it > 0 } ?: 19090 }
+
+    private fun api(): ClashApi {
+        val port = MihomoVpnService.controllerPort.takeIf { it > 0 }
+            ?: prefs.controllerPort.takeIf { it > 0 }
+            ?: 19090
+        if (port != apiPort) {
+            apiPort = port
+            api = ClashApi(prefs.secret, port)
+        }
+        return api
+    }
 
     private val _state = MutableStateFlow(UiState(coreVersion = Core.version(), mode = prefs.mode))
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -57,6 +76,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private var tick = 0
 
+    /** 「连接中」超时守护：卡住就自动回落到未连接并报错。 */
+    private var connectWatchdog: Job? = null
+
     init {
         _profiles.value = store.profiles()
         _activeProfileId.value = prefs.activeProfileId
@@ -71,16 +93,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun preloadCore() = withContext(Dispatchers.IO) {
         if (MihomoVpnService.active || Core.loaded) return@withContext
         runCatching {
+            val port = pickPort()
             val config = store.ensureRuntimeConfig()
             Core.init(MihomoVpnService.homeDirOf(getApplication()))
             Core.load(
-                config.absolutePath,
-                0,
-                prefs.tunStack,
-                prefs.mtu,
-                prefs.secret,
-                prefs.splitMode,
-                prefs.splitPackages,
+                config.absolutePath, 0,
+                prefs.tunStack, prefs.mtu, prefs.secret,
+                prefs.splitMode, prefs.splitPackages,
+                "127.0.0.1:$port",
             )
         }
     }
@@ -88,18 +108,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun reloadWithoutTun() = withContext(Dispatchers.IO) {
         if (MihomoVpnService.active) return@withContext
         runCatching {
+            val port = pickPort()
             val config = store.ensureRuntimeConfig()
             Core.init(MihomoVpnService.homeDirOf(getApplication()))
             Core.load(
-                config.absolutePath,
-                0,
-                prefs.tunStack,
-                prefs.mtu,
-                prefs.secret,
-                prefs.splitMode,
-                prefs.splitPackages,
+                config.absolutePath, 0,
+                prefs.tunStack, prefs.mtu, prefs.secret,
+                prefs.splitMode, prefs.splitPackages,
+                "127.0.0.1:$port",
             )
         }.onFailure { t -> _state.update { s -> s.copy(lastError = t.message) } }
+    }
+
+    /** 挑端口并落库，保证 UI 和内核用同一个。 */
+    private fun pickPort(): Int {
+        val port = PortPicker.pick()
+        prefs.controllerPort = port
+        apiPort = 0 // 强制下次 api() 重建
+        return port
     }
 
     /* ---------- 轮询 ---------- */
@@ -117,13 +143,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun refresh(forceProxies: Boolean = false) = withContext(Dispatchers.IO) {
         val vpnUp = MihomoVpnService.active
-        val coreUp = vpnUp || Core.loaded
         val err = MihomoVpnService.lastError
+        val client = api()
+
+        // 端口在听 + /configs 有响应，才算内核真的起来了
+        val configs = client.call("/configs").obj()
+        val coreUp = configs != null
 
         if (!coreUp) {
             _state.update { prev ->
-                if (!prev.running && !prev.coreUp && prev.lastError == err) prev
-                else prev.copy(running = false, coreUp = false, ready = true, lastError = err, connecting = false)
+                if (!prev.running && !prev.coreUp && prev.lastError == err &&
+                    prev.groups.isEmpty() && !prev.connecting
+                ) {
+                    prev
+                } else {
+                    prev.copy(
+                        running = vpnUp,
+                        coreUp = false,
+                        ready = true,
+                        lastError = err ?: if (vpnUp) "内核控制接口无响应" else null,
+                        // 连接中但内核没起来 → 不要一直挂着"连接中"
+                        connecting = false,
+                    )
+                }
             }
             if (_connections.value.isNotEmpty()) _connections.value = emptyList()
             return@withContext
@@ -132,9 +174,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         tick++
         val pullProxies = forceProxies || tick % PROXY_EVERY == 1 || _state.value.groups.isEmpty()
 
-        val groups = if (pullProxies) parseProxies(api.call("/proxies").obj()) else _state.value.groups
-        val mode = if (pullProxies) parseMode(api.call("/configs").obj(), prefs.mode) else _state.value.mode
-        val connRoot = api.call("/connections").obj()
+        val groups = if (pullProxies) parseProxies(client.call("/proxies").obj()) else _state.value.groups
+        val mode = if (pullProxies) parseMode(configs, prefs.mode) else _state.value.mode
+        val connRoot = client.call("/connections").obj()
         val current = if (pullProxies) {
             groups.map { it.now }.firstOrNull { it.isNotEmpty() } ?: ""
         } else {
@@ -146,7 +188,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val next = _state.value.copy(
             running = vpnUp,
             coreUp = true,
-            connecting = if (vpnUp || err != null) false else _state.value.connecting,
+            connecting = false,
             ready = true,
             mode = mode,
             groups = groups,
@@ -163,7 +205,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun logLoop() {
         state.map { it.coreUp }.distinctUntilChanged().collectLatest { up ->
             if (!up) return@collectLatest
-            api.logs(prefs.logLevelApi).collect { line ->
+            api().logs(prefs.logLevelApi).collect { line ->
                 _logs.update { list ->
                     if (list.size >= MAX_LOGS) (listOf(line) + list.take(MAX_LOGS - 1)) else (listOf(line) + list)
                 }
@@ -177,7 +219,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun select(group: String, name: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            api.call("/proxies/${urlPathEncode(group)}", "PUT", selectBody(name))
+            api().call("/proxies/${urlPathEncode(group)}", "PUT", selectBody(name))
             refresh(forceProxies = true)
         }
     }
@@ -186,7 +228,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.mode = mode
         _state.update { it.copy(mode = mode) }
         viewModelScope.launch(Dispatchers.IO) {
-            api.call("/configs", "PATCH", modeBody(mode))
+            api().call("/configs", "PATCH", modeBody(mode))
             refresh(forceProxies = true)
         }
     }
@@ -205,7 +247,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 全量测速：所有组里的真实节点去重后分批并发测。 */
     fun testAll() {
         viewModelScope.launch(Dispatchers.IO) {
             val nodes = _state.value.groups
@@ -231,7 +272,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun pingNode(name: String) = withContext(Dispatchers.IO) {
-        api.call("/proxies/${urlPathEncode(name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
+        api().call("/proxies/${urlPathEncode(name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
         Unit
     }
 
@@ -239,14 +280,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeConnection(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            api.call("/connections/${urlPathEncode(id)}", "DELETE")
+            api().call("/connections/${urlPathEncode(id)}", "DELETE")
             refresh()
         }
     }
 
     fun closeAllConnections() {
         viewModelScope.launch(Dispatchers.IO) {
-            api.call("/connections", "DELETE")
+            api().call("/connections", "DELETE")
             refresh()
         }
     }
@@ -405,22 +446,73 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (MihomoVpnService.active) restart()
     }
 
-    /* ---------- 开关中间态与错误 ---------- */
+    /* ---------- 开关 ---------- */
+
+    /**
+     * 每次点击都先清掉 connecting 再决定动作。
+     *
+     * 之前的问题：VPN 还没建好时点一下（看着像「断开」），
+     * 代码判断 active 仍为 false，于是又走一次「连接」，界面一直卡在「正在建立隧道…」。
+     */
+    fun toggleVpnRequested(): Boolean {
+        val ctx = getApplication<Application>()
+        if (MihomoVpnService.active) {
+            beginDisconnecting()
+            MihomoVpnService.stop(ctx)
+            return true
+        }
+        if (_state.value.connecting) {
+            // 正在连接中被再次点击 = 取消
+            cancelConnecting()
+            return false
+        }
+        beginConnecting()
+        MihomoVpnService.start(ctx)
+        return true
+    }
 
     fun beginConnecting() {
         _state.update { it.copy(connecting = true, lastError = null) }
+        connectWatchdog?.cancel()
+        connectWatchdog = viewModelScope.launch {
+            delay(CONNECT_TIMEOUT)
+            if (_state.value.connecting && !MihomoVpnService.active) {
+                MihomoVpnService.cancel(getApplication())
+                _state.update {
+                    it.copy(
+                        connecting = false,
+                        lastError = MihomoVpnService.lastError
+                            ?: "建立隧道超时，检查是否已有其它 VPN 在运行",
+                    )
+                }
+            }
+        }
     }
 
     fun beginDisconnecting() {
         _state.update { it.copy(connecting = true) }
+        connectWatchdog?.cancel()
+        connectWatchdog = viewModelScope.launch {
+            delay(CONNECT_TIMEOUT)
+            if (_state.value.connecting) {
+                _state.update { it.copy(connecting = false) }
+            }
+        }
+    }
+
+    private fun cancelConnecting() {
+        connectWatchdog?.cancel()
+        MihomoVpnService.cancel(getApplication())
+        _state.update { it.copy(connecting = false, lastError = null) }
     }
 
     fun onVpnDenied() {
+        connectWatchdog?.cancel()
         _state.update { it.copy(lastError = "VPN 授权被拒绝，无法建立 TUN", connecting = false) }
     }
 
-    /** 外部（扫码头、权限被拒等）报错的统一入口。 */
     fun showError(message: String) {
+        connectWatchdog?.cancel()
         _state.update { it.copy(lastError = message, connecting = false) }
     }
 
@@ -433,6 +525,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val PROXY_EVERY = 3
         private const val MAX_LOGS = 200
         private const val TEST_CONCURRENCY = 8
+        private const val CONNECT_TIMEOUT = 15_000L
         private const val TEST_URL = "http://www.gstatic.com/generate_204"
         private const val AUTO_UPDATE_INTERVAL = 6 * 60 * 60 * 1000L
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")
