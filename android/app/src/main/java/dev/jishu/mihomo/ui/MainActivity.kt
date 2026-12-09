@@ -47,7 +47,6 @@ class MainActivity : ComponentActivity() {
     private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
         val text = result.contents?.trim()
         if (text.isNullOrEmpty()) return@registerForActivityResult
-        // 二维码里可能直接是分享链接（ss:// 等），也可能是一个订阅 URL
         if (text.startsWith("http://", true) || text.startsWith("https://", true)) {
             vm.importSubscription(text)
         } else {
@@ -78,7 +77,37 @@ class MainActivity : ComponentActivity() {
         askNotificationPermission()
     }
 
-    /** 扫码入口：先要相机权限。 */
+    /**
+     * 开关入口。
+     *
+     * 三种情况必须分清，否则会出现「点了没反应」：
+     *  - 已在连接 → 断开
+     *  - 正在连接 → 取消（而不是再发一次连接）
+     *  - 其它 → 走授权流程后连接
+     */
+    private fun toggleVpn() {
+        // 已连接：直接发停止，ViewModel 会立刻置 connecting
+        if (MihomoVpnService.active) {
+            vm.toggleVpnRequested()
+            return
+        }
+
+        // 正在连接中：再点一次算取消
+        if (vm.state.value.connecting) {
+            vm.toggleVpnRequested()
+            return
+        }
+
+        // 未连接：先拿授权
+        vm.beginConnecting()
+        val prepare: Intent? = VpnService.prepare(this)
+        if (prepare != null) {
+            vpnPermission.launch(prepare)
+        } else {
+            MihomoVpnService.start(this)
+        }
+    }
+
     private fun startScan() {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -99,21 +128,6 @@ class MainActivity : ComponentActivity() {
         }
         runCatching { scanLauncher.launch(options) }
             .onFailure { vm.showError("无法启动扫码：${it.message}") }
-    }
-
-    private fun toggleVpn() {
-        if (MihomoVpnService.active) {
-            vm.beginDisconnecting()
-            MihomoVpnService.stop(this)
-            return
-        }
-        vm.beginConnecting()
-        val prepare: Intent? = VpnService.prepare(this)
-        if (prepare != null) {
-            vpnPermission.launch(prepare)
-        } else {
-            MihomoVpnService.start(this)
-        }
     }
 
     private fun askNotificationPermission() {
