@@ -39,7 +39,6 @@ fun ConnectionsScreen(
     connections: List<ConnectionItem>,
     onClose: (String) -> Unit,
     onCloseAll: () -> Unit,
-    onRefresh: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
 
@@ -54,13 +53,12 @@ fun ConnectionsScreen(
                 subtitle = if (coreUp) "${connections.size} 条活动连接" else "内核未运行",
                 modifier = Modifier.padding(vertical = 4.dp),
             ) {
+                // 连接列表由 ViewModel 定时轮询自动刷新，不需要手动「刷新」按钮 ——
+                // 那会暗示「不点就不更新」，反而让用户以为数据是死的。这里只保留断开。
                 if (connections.isNotEmpty()) {
                     TextButton(onClick = onCloseAll) {
                         Text("全部断开", color = scheme.error)
                     }
-                }
-                TextButton(onClick = onRefresh) {
-                    Text("刷新", color = scheme.primary)
                 }
             }
         }
