@@ -1,19 +1,19 @@
-# build 失败 @ 2026-12-09T06:21:11Z
+# build 失败 @ 2026-12-09T13:20:43Z
 
-- commit: 189ff99f3e5cd56ac4a0a639a7dad3faa68a2868
-- run: 48242451880
+- commit: 87aa442ec1392b28a6c8b977ef1c540523c926ef
+- run: 48309501622
 - go: go version go1.26.11 linux/amd64
 - sdk: /usr/local/lib/android/sdk
 - ndk: /usr/local/lib/android/sdk/ndk/27.3.13750724
 
 ## 步骤轨迹（最后一行 = 卡住的位置）
 ```
-STEP sdk-env 06:17:03
-STEP ndk 06:17:03
-STEP gomobile-install 06:17:03
-STEP go-get-tool 06:17:10
-STEP bind 06:17:11
-STEP unit-test 06:19:40
+STEP sdk-env 13:16:43
+STEP ndk 13:16:43
+STEP gomobile-install 13:16:43
+STEP go-get-tool 13:16:53
+STEP bind 13:16:53
+STEP unit-test 13:19:10
 ```
 
 ## /tmp/sdk-probe.log
@@ -104,21 +104,47 @@ Daemon will be stopped at the end of the build
 > Task :app:mapDebugSourceSetPaths
 > Task :app:generateDebugResources
 > Task :app:packageDebugResources
+> Task :app:mergeDebugResources
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
 > Task :app:parseDebugLocalResources
-> Task :app:mergeDebugResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:javaPreCompileDebug
-> Task :app:javaPreCompileDebugUnitTest
+> Task :app:javaPreCompileDebugUnitTest FROM-CACHE
 > Task :app:processDebugManifestForPackage
 > Task :app:processDebugResources
 
 > Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:207:14 Unresolved reference 'background'.
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1796797186357.json
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:142:25 Cannot infer type for this parameter. Please specify it explicitly.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:142:37 Cannot infer type for this parameter. Please specify it explicitly.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:143:62 Unresolved reference 'list'.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:143:73 Unresolved reference 'name'.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:143:75 Unresolved reference 'it'.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:145:23 Overload resolution ambiguity between candidates:
+fun <T> Array<out T>.none(predicate: (T) -> Boolean): Boolean
+fun BooleanArray.none(predicate: (Boolean) -> Boolean): Boolean
+fun ByteArray.none(predicate: (Byte) -> Boolean): Boolean
+fun CharArray.none(predicate: (Char) -> Boolean): Boolean
+fun DoubleArray.none(predicate: (Double) -> Boolean): Boolean
+fun FloatArray.none(predicate: (Float) -> Boolean): Boolean
+fun IntArray.none(predicate: (Int) -> Boolean): Boolean
+fun LongArray.none(predicate: (Long) -> Boolean): Boolean
+fun ShortArray.none(predicate: (Short) -> Boolean): Boolean
+fun <T> Iterable<T>.none(predicate: (T) -> Boolean): Boolean
+fun <K, V> Map<out K, V>.none(predicate: (Map.Entry<K, V>) -> Boolean): Boolean
+fun UByteArray.none(predicate: (UByte) -> Boolean): Boolean
+fun UIntArray.none(predicate: (UInt) -> Boolean): Boolean
+fun ULongArray.none(predicate: (ULong) -> Boolean): Boolean
+fun UShortArray.none(predicate: (UShort) -> Boolean): Boolean
+fun <T> Sequence<T>.none(predicate: (T) -> Boolean): Boolean
+fun CharSequence.none(predicate: (Char) -> Boolean): Boolean
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:145:30 Unresolved reference 'it'.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:145:47 Unresolved reference 'it'.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:145:73 Unresolved reference 'it'.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:145:98 Unresolved reference 'it'.
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1796822357048.json
 
 FAILURE: Build failed with an exception.
 
@@ -133,6 +159,6 @@ Execution failed for task ':app:compileDebugKotlin'.
 > Run with --scan to get full insights.
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 1m 29s
-16 actionable tasks: 16 executed
+BUILD FAILED in 1m 32s
+16 actionable tasks: 15 executed, 1 from cache
 ```
