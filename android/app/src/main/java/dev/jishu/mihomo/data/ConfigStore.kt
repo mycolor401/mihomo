@@ -180,9 +180,10 @@ class ConfigStore(private val context: Context) {
                 proxies:
                   - 直连
 
+            # 用 MATCH 兜底，不用 GEOIP —— 后者需要 GeoIP.dat，
+            # 首次启动会同步下载，网络不好时会阻塞内核启动。
             rules:
-              - GEOIP,CN,直连
-              - MATCH,直连
+              - MATCH,节点选择
         """.trimIndent()
     }
 }
