@@ -143,6 +143,9 @@ fun ProxiesScreen(
                     group = row.group,
                     expanded = expanded[row.group.name] == true,
                     busy = state.busy,
+                    // GLOBAL 组只在全局模式下真的决定走向；规则模式下点它换节点没有任何效果，
+                    // 但四个组都显示同一个当前节点，用户会以为选了就有用。
+                    inactiveHint = state.mode != "global" && row.group.name == "GLOBAL",
                     onToggle = { expanded[row.group.name] = expanded[row.group.name] != true },
                     onTest = { onTestGroup(row.group) },
                 )
@@ -210,6 +213,7 @@ private fun GroupHeader(
     group: ProxyGroup,
     expanded: Boolean,
     busy: Boolean,
+    inactiveHint: Boolean,
     onToggle: () -> Unit,
     onTest: () -> Unit,
 ) {
@@ -248,6 +252,15 @@ private fun GroupHeader(
                         "  ·  ${group.items.size} 个",
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                if (inactiveHint) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "仅全局模式生效，规则模式下选它无效",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.75f),
                         maxLines = 1,
                     )
                 }
