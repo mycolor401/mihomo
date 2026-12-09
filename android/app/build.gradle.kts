@@ -17,7 +17,11 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (project.findProperty("appVersionCode") ?: "1").toString().toInt()
+        // tag 名形如 v1.9.0-android，转成 1.9.0 后再用作 versionName
         versionName = (project.findProperty("appVersionName") ?: "1.0.0").toString()
+            .removePrefix("v")
+            .removeSuffix("-android")
+            .ifBlank { "1.0.0" }
     }
 
     if (hasKeystore) {
@@ -32,10 +36,9 @@ android {
     }
 
     /**
-     * 只出 arm64-v8a。
+     * 体积优化：只出 arm64-v8a。
      *
      * 单个架构的 Go 核心 .so 约 25MB，双架构打一起就是 50MB+，而 32 位设备已极少。
-     * 因此不再拆 armeabi-v7a，APK 只有一份。
      */
     splits {
         abi {
