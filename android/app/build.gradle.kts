@@ -32,10 +32,10 @@ android {
     }
 
     /**
-     * 体积优化的三个手段：
-     *  1. 按 ABI 拆包 —— 单包只带一个架构的 Go 核心
-     *  2. so 压缩存放 —— Go 的 .so 压缩率很高
-     *  3. R8 + 资源收缩
+     * 体积优化的主要手段：
+     *  1. 按 ABI 拆包 —— 单包只带一个架构的 Go 核心（每个 .so 约 25MB，双架构打在一起就是 50MB+）
+     *  2. so 压缩存放 —— Go 的 .so 压缩率很高，APK 体积能再降一大截，代价是装完占一份解压空间
+     *  3. R8 + 资源收缩（已有）
      */
     splits {
         abi {
@@ -84,6 +84,7 @@ android {
             "META-INF/DEPENDENCIES",
             "META-INF/*.kotlin_module",
             "DebugProbesKt.bin",
+            "kotlin/**",
         )
     }
 
@@ -93,6 +94,7 @@ android {
 }
 
 dependencies {
+    // 由 gomobile bind 生成的 mihomo 核心（本地 maven 仓库，CI 构建时填充）
     implementation("dev.jishu:mihomocore:1.0.0")
 
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
@@ -113,6 +115,10 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // 扫二维码导入订阅
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
