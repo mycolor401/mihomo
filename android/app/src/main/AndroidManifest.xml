@@ -37,12 +37,13 @@
             </intent-filter>
         </activity>
 
-        <!-- 扫码页：ZXing 自带实现，主题必须是 AppCompat 系 -->
+        <!-- 扫码页：ZXing 自带实现，主题必须是 AppCompat 系；
+             ZXing 自己的 Manifest 已声明 theme，这里必须 tools:replace 才能覆盖 -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.Mihomo.Scan"
-            tools:replace="screenOrientation" />
+            tools:replace="android:theme,screenOrientation" />
 
         <service
             android:name=".vpn.MihomoVpnService"
