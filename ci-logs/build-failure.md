@@ -1,19 +1,19 @@
-# build 失败 @ 2026-12-09T06:15:48Z
+# build 失败 @ 2026-12-09T06:21:11Z
 
-- commit: d6ee4d619de796aea53468f44bbb8d044a85ea95
-- run: 48241697102
+- commit: 189ff99f3e5cd56ac4a0a639a7dad3faa68a2868
+- run: 48242451880
 - go: go version go1.26.11 linux/amd64
 - sdk: /usr/local/lib/android/sdk
 - ndk: /usr/local/lib/android/sdk/ndk/27.3.13750724
 
 ## 步骤轨迹（最后一行 = 卡住的位置）
 ```
-STEP sdk-env 06:11:29
-STEP ndk 06:11:29
-STEP gomobile-install 06:11:29
-STEP go-get-tool 06:11:39
-STEP bind 06:11:40
-STEP unit-test 06:14:17
+STEP sdk-env 06:17:03
+STEP ndk 06:17:03
+STEP gomobile-install 06:17:03
+STEP go-get-tool 06:17:10
+STEP bind 06:17:11
+STEP unit-test 06:19:40
 ```
 
 ## /tmp/sdk-probe.log
@@ -104,25 +104,21 @@ Daemon will be stopped at the end of the build
 > Task :app:mapDebugSourceSetPaths
 > Task :app:generateDebugResources
 > Task :app:packageDebugResources
-> Task :app:mergeDebugResources
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
 > Task :app:parseDebugLocalResources
+> Task :app:mergeDebugResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:javaPreCompileDebug
-> Task :app:javaPreCompileDebugUnitTest FROM-CACHE
+> Task :app:javaPreCompileDebugUnitTest
 > Task :app:processDebugManifestForPackage
 > Task :app:processDebugResources
 
 > Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:119:13 Argument type mismatch: actual type is 'kotlin.collections.List<dev.jishu.mihomo.ui.TabRow>', but 'kotlin.Int' was expected.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:128:36 @Composable invocations can only happen from the context of a @Composable function
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:136:35 @Composable invocations can only happen from the context of a @Composable function
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:204:14 Unresolved reference 'clip'.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:234:18 Unresolved reference 'clip'.
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1796796863931.json
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:207:14 Unresolved reference 'background'.
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1796797186357.json
 
 FAILURE: Build failed with an exception.
 
@@ -137,6 +133,6 @@ Execution failed for task ':app:compileDebugKotlin'.
 > Run with --scan to get full insights.
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 1m 30s
-16 actionable tasks: 15 executed, 1 from cache
+BUILD FAILED in 1m 29s
+16 actionable tasks: 16 executed
 ```
