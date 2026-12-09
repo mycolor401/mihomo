@@ -24,6 +24,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -45,6 +47,9 @@ import dev.jishu.mihomo.data.AppViewModel
 import dev.jishu.mihomo.data.ProfileMeta
 import dev.jishu.mihomo.data.UiState
 import dev.jishu.mihomo.data.formatBytes
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -170,6 +175,12 @@ fun SettingsScreen(
                                     tint = scheme.onSurfaceVariant,
                                 )
                             }
+                        }
+
+                        // 机场返回了 subscription-userinfo 才显示用量
+                        if (profile.trafficTotal > 0L || profile.expireAt > 0L) {
+                            Spacer(Modifier.height(8.dp))
+                            UsageBlock(profile)
                         }
                     }
                 }
@@ -312,6 +323,65 @@ private fun InfoRow(label: String, value: String) {
             modifier = Modifier.weight(1f),
         )
         Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/**
+ * 订阅用量块：已用/总量进度条 + 到期时间。
+ *
+ * 数据来自机场响应头 subscription-userinfo（见 UserInfoParser）。
+ * 机场没给就整块不显示（调用方已判空）。
+ */
+@Composable
+private fun UsageBlock(profile: ProfileMeta) {
+    val scheme = MaterialTheme.colorScheme
+    val remaining = (profile.trafficTotal - profile.trafficUsed).coerceAtLeast(0L)
+    val ratio = if (profile.trafficTotal > 0L) {
+        (profile.trafficUsed.toDouble() / profile.trafficTotal).coerceIn(0.0, 1.0).toFloat()
+    } else {
+        0f
+    }
+    // 剩余不足 20% 或已到期，用错误色提醒
+    val expired = profile.expireAt > 0L && profile.expireAt < System.currentTimeMillis()
+    val lowTraffic = profile.trafficTotal > 0L && ratio > 0.8f
+    val accent = if (expired || lowTraffic) scheme.error else scheme.primary
+
+    Column(Modifier.fillMaxWidth()) {
+        if (profile.trafficTotal > 0L) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "已用 ${formatBytes(profile.trafficUsed)} / ${formatBytes(profile.trafficTotal)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "剩余 ${formatBytes(remaining)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { ratio },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(3.dp)),
+                color = accent,
+                trackColor = scheme.surfaceVariant,
+            )
+        }
+        if (profile.expireAt > 0L) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = (if (expired) "已过期 " else "到期 ") +
+                    SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(profile.expireAt)),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (expired) scheme.error else scheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
