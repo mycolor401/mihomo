@@ -126,7 +126,7 @@ func CountProxies(configPath string) string {
 //             端口由 App 侧动态挑选 —— 9090 是 Clash 系客户端的默认端口，
 //             同时开着别的客户端时会绑不上，而 ApplyConfig 不会因此返回错误，
 //             表现为「内核显示就绪但所有 API 都是空」。
-func Load(configPath string, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string, controller string) error {
+func Load(configPath string, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string, controller string, mode string) error {
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -139,7 +139,7 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 		return err
 	}
 
-	out, err := buildConfig(raw, tunFd, stack, mtu, secret, splitMode, packages, controller)
+	out, err := buildConfig(raw, tunFd, stack, mtu, secret, splitMode, packages, controller, mode)
 	if err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func splitPackages(packages string) []string {
 // buildConfig 把 App 侧的原始配置与运行时参数合成最终配置。
 //
 // 纯函数，不碰文件系统、不启动任何东西 —— 单测直接打这里。
-func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string, controller string) ([]byte, error) {
+func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string, controller string, mode string) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, err
@@ -212,7 +212,16 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 	} else {
 		delete(doc, "secret")
 	}
-	if _, ok := doc["mode"]; !ok {
+	// mode 必须由 App 侧显式传入并强制覆盖。
+	//
+	// 之前只写 `if _, ok := doc["mode"]; !ok` —— 订阅一般自带 mode: rule，
+	// 于是这个条件永远为假，用户在界面上选的「全局」永远不会被写进配置。
+	// 点全局 → PATCH /configs 生效 → 一旦重连或刷新订阅重新 Load，
+	// 内核又读回 rule，而 prefs 里还留着 global，两边从此各说各话。
+	// 这是本地偏好，不该由订阅决定。
+	if mode != "" {
+		doc["mode"] = mode
+	} else if _, ok := doc["mode"]; !ok {
 		doc["mode"] = "rule"
 	}
 	if _, ok := doc["log-level"]; !ok {
