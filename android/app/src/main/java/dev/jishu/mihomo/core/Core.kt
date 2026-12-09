@@ -37,6 +37,18 @@ object Core {
     fun version(): String = runCatching { Go.version() }.getOrDefault("mihomo ?")
 
     /**
+     * 把内核日志写入文件。
+     *
+     * mihomo 的 log 包默认写 os.Stdout，gomobile 绑定下 stdout 是黑洞，
+     * logcat 里一条都看不到 —— 出问题时完全没有观测手段。
+     */
+    fun startLog(path: String) {
+        runCatching { Go.startLog(path) }
+            .onSuccess { Log.i(TAG, "core log -> $path") }
+            .onFailure { Log.w(TAG, "startLog failed", it) }
+    }
+
+    /**
      * 解析配置，返回 (节点数, 分组数)。
      * 导入订阅后用它给用户即时反馈，避免"导入成功但页面空白"。
      */
@@ -65,6 +77,9 @@ object Core {
         packages: String,
         controller: String,
     ) {
+        // 只有真正装载成功才置 true。
+        // 之前无条件置 true，导致端口没绑上/配置解析失败时也认为内核在跑，
+        // 重试入口被 Core.loaded 短路，用户只能重装 App。
         Go.load(configPath, tunFd, stack, mtu, secret, splitMode, packages, controller)
         loaded = true
     }
