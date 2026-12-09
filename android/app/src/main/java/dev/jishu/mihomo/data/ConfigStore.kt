@@ -80,7 +80,22 @@ class ConfigStore(private val context: Context) {
 
     private fun nameFromUrl(url: String): String {
         val seg = url.substringBefore('?').trimEnd('/').substringAfterLast('/')
-        if (seg.isNotBlank() && seg.length <= 40) return seg
+        // 订阅地址末段经常是无意义的通用词（/api/v1/client/subscribe → "subscribe"），
+        // 拿它当名字用户根本分不清是哪个机场。这类词直接跳过，退到域名。
+        val generic = setOf(
+            "subscribe", "sub", "api", "client", "link", "links", "clash",
+            "v1", "v2", "get", "download", "subscription",
+        )
+        if (seg.isNotBlank() && seg.length <= 40 && seg.lowercase() !in generic) return seg
+
+        // 退到机场域名主体：https://webget.yfjc.xyz/api/... → "yfjc"
+        val host = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
+        val parts = host.split('.').filter { it.isNotBlank() }
+        if (parts.size >= 2) {
+            val name = parts[parts.size - 2]
+            if (name.length >= 2 && name.lowercase() !in generic) return name
+        }
+
         val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
         return "订阅 $stamp"
     }
