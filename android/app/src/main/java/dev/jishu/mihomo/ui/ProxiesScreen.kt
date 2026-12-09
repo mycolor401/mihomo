@@ -1,9 +1,7 @@
 package dev.jishu.mihomo.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,21 +11,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.ProxyGroup
@@ -38,8 +35,7 @@ import dev.jishu.mihomo.data.UiState
  * 代理页。
  *
  * 性能：分组与节点摊平成同一个 LazyColumn 的条目，只组合可见行。
- * 测速：组头「测速」只测该组；顶部「全部测速」把真实节点去重后分批并发测；
- * 点节点右侧的延迟数字可单测。
+ * 空态会区分三种原因（内核没起来 / 没分组 / 真空配置），而不是一句"暂无"。
  */
 @Composable
 fun ProxiesScreen(
@@ -51,6 +47,7 @@ fun ProxiesScreen(
     onRefresh: () -> Unit,
 ) {
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
+    val scheme = MaterialTheme.colorScheme
 
     val rows = remember(state.groups, expanded.toMap()) {
         buildList {
@@ -65,32 +62,29 @@ fun ProxiesScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "header") {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text("代理", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(
-                        when {
-                            !state.coreUp -> "内核未运行"
-                            state.running -> "共 ${state.groups.size} 个策略组 · 已接管流量"
-                            else -> "共 ${state.groups.size} 个策略组 · 未连接"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            PageHeader(
+                title = "代理",
+                subtitle = when {
+                    !state.coreUp -> "内核未运行"
+                    state.running -> "${state.groups.size} 个策略组 · 已接管流量"
+                    else -> "${state.groups.size} 个策略组 · 未连接"
+                },
+                modifier = Modifier.padding(vertical = 4.dp),
+            ) {
+                if (state.busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = scheme.primary,
                     )
+                    Spacer(Modifier.width(8.dp))
                 }
                 TextButton(onClick = onTestAll, enabled = state.coreUp && !state.busy) {
-                    Text(
-                        if (state.busy) "测速中" else "全部测速",
-                        color = if (state.busy) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.primary,
-                    )
-                }
-                TextButton(onClick = onRefresh) {
-                    Text("刷新", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("全部测速", color = scheme.primary)
                 }
             }
         }
@@ -99,18 +93,24 @@ fun ProxiesScreen(
             item(key = "empty") {
                 SectionCard {
                     Text(
-                        if (state.coreUp) "暂无策略组" else "内核未就绪",
+                        when {
+                            !state.coreUp -> "内核还在启动"
+                            else -> "这份配置没有策略组"
+                        },
                         style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         when {
-                            !state.coreUp -> "内核还在装载，稍等一下；一直这样就去配置页重新应用一次订阅"
-                            else -> "这份配置里没有 proxy-groups，只有 proxies 是看不到分组的"
+                            !state.coreUp -> "稍等几秒；一直这样就去配置页重新应用一次订阅"
+                            else -> "点右上角刷新，或到配置页重新应用订阅"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = scheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(onClick = onRefresh) { Text("立即刷新", color = scheme.primary) }
                 }
             }
         }
@@ -144,7 +144,6 @@ fun ProxiesScreen(
     }
 }
 
-/** 摊平后的行类型。 */
 private sealed interface TabRow {
     data class Group(val group: ProxyGroup) : TabRow
     data class Node(val group: ProxyGroup, val item: ProxyItem) : TabRow
@@ -158,27 +157,32 @@ private fun GroupHeader(
     onToggle: () -> Unit,
     onTest: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(
                 Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onToggle)
-                    .padding(vertical = 2.dp),
+                    .clickable(onClick = onToggle),
             ) {
-                Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    group.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     "${group.type} · ${group.items.size} 项 · 当前 ${group.now.ifBlank { "-" }}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = scheme.onSurfaceVariant,
                     maxLines = 1,
                 )
             }
             TextButton(onClick = onTest, enabled = !busy) {
                 Text(
                     if (busy) "测速中" else "测速",
-                    color = if (busy) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                    color = if (busy) scheme.onSurfaceVariant else scheme.primary,
                 )
             }
         }
@@ -196,8 +200,9 @@ private fun NodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) scheme.primaryContainer.copy(alpha = 0.45f) else scheme.surface)
+            .padding(start = 16.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+            .background(if (selected) scheme.primaryContainer.copy(alpha = 0.4f) else scheme.surface)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -226,20 +231,10 @@ private fun NodeRow(
             style = MaterialTheme.typography.labelMedium,
             color = delayColor(item.delay, item.alive),
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                 .clickable(onClick = onPing)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
         )
-        if (selected) {
-            Box(Modifier.padding(start = 6.dp)) {
-                Icon(
-                    Icons.Default.Check,
-                    contentDescription = null,
-                    tint = scheme.primary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
     }
 }
 
