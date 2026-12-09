@@ -22,12 +22,20 @@
 
 | 项 | 值 | 说明 |
 |---|---|---|
-| IPv4 网关 | `172.19.0.1/30` | 与 sing-tun 的默认网段对齐 |
-| IPv6 网关 | `fdfe:dcba:9876::1/126` | 同上 |
+| IPv4 网关 | `198.18.0.1/30` | **必须等于内核由 `dns.fake-ip-range` 首地址派生的 /30**，见下方约束 |
+| IPv6 网关 | `fdfe:dcba:9876::1/126` | 与 sing-tun 的默认网段对齐 |
 | 路由 | `0.0.0.0/0`、`::/0` | 全量接管 |
-| DNS | `172.19.0.2` / `fdfe:dcba:9876::2` | 配合核心 `dns-hijack: any:53` |
+| DNS | `198.18.0.2` / `fdfe:dcba:9876::2` | 配合核心 `dns-hijack: any:53` |
 | MTU | 默认 9000 | 降低内核分片开销，可在设置页改 |
 | 排除 | 自身包名 | 防环路，代替逐 socket protect |
+
+> **地址约束（改动前务必读）**：mihomo 的 `RawTun.Inet4Address` 在上游被注释掉了
+> （`config/config.go`），配置里的 `inet4-address` 不生效；内核 `parseTun` 一律用
+> `dns.fake-ip-range` 的首地址派生 TUN 地址 = `PrefixFrom(addr, 30)`。
+> 所以这里的 IPv4 网关与 Go 侧 `sanitizeDNS` 写死的 `fake-ip-range` 是**一对必须同步的常量**：
+> 两边不一致时内核 `bind: cannot assign requested address`，TUN 静默失败。
+> 注意 tun0 是 `POINTOPOINT`，不存在「fake-ip 与 TUN 地址同网段触发 ARP 无应答」的问题
+> ——fake-ip 是 /16，TUN 是 /30，二者也不在同一子网。
 
 ## 四、UI 设计
 
