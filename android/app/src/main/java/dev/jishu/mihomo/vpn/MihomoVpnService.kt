@@ -107,6 +107,11 @@ class MihomoVpnService : VpnService() {
                 "127.0.0.1:$port",
             )
 
+            // hub.ApplyConfig 是异步的：TUN 起不来时内核只在自己日志里记 error，
+            // Core.load 照样成功返回。轮询确认 tun0 真的建出来了才置 active，
+            // 否则 UI 显示假「已接管流量」，用户永远看不到真错。
+            waitTunUpOrThrow()
+
             active = true
             lastError = null
             prefs.lastStartAt = System.currentTimeMillis()
@@ -122,6 +127,30 @@ class MihomoVpnService : VpnService() {
         } finally {
             starting = false
         }
+    }
+
+    /**
+     * 轮询确认内核真的把 tun0 建出来了。
+     *
+     * 内核侧 TUN 启动失败（bind 失败 / 栈缺失 / fd 无效）时接口不会出现，
+     * 而 Core.load 不感知这些错误 —— 在这里兜住，把真实失败暴露给 UI。
+     */
+    private fun waitTunUpOrThrow() {
+        // 观测手段本身要先可用，否则「看不到 tun0」可能是 SELinux 屏蔽而不是真失败，
+        // 那就会把正常连接误判成错误 —— 比原来不校验更糟。
+        // 判据：能枚举到至少一个常规网络接口，说明这个视图是可信的。
+        val enumerate = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces().list().map { it.name }
+        }.getOrNull() ?: return // 枚举都失败：不观测，直接放行，维持原行为
+        if (enumerate.none { it == "wlan0" || it.startsWith("rmnet") || it.startsWith("vnet") || it == "tun0" }) {
+            return
+        }
+
+        repeat(32) { // 最多 ~8s：实测内核建 TUN 需要 0~3s
+            if (java.net.NetworkInterface.getByName("tun0") != null) return
+            Thread.sleep(250)
+        }
+        error("TUN 启动失败：内核没有建出 tun0。常见原因见日志面板的 Start TUN listening error")
     }
 
     /**
@@ -299,9 +328,15 @@ class MihomoVpnService : VpnService() {
         const val ACTION_STOP = "dev.jishu.mihomo.action.STOP"
         const val ACTION_CANCEL = "dev.jishu.mihomo.action.CANCEL"
 
-        private const val GATEWAY_V4 = "172.19.0.1"
+        // TUN 地址不是随便选的：内核（mihomo parseTun）会拿 dns.fake-ip-range
+        // 的首地址派生 TUN 的 IPv4 地址 = PrefixFrom(fakeIP, 30)，而上游把
+        // RawTun 的 inet4-address 字段注释掉了，配置里指定无效。
+        // 198.18.0.1/16 是内核 fake-ip 默认段（CMFA 同款），派生出 198.18.0.1/30
+        // 正好等于这里的 addAddress —— 之前写 172.19.0.1 导致两边不一致，
+        // 内核 bind "cannot assign requested address"，TUN 静默失败但 UI 显示已连接。
+        private const val GATEWAY_V4 = "198.18.0.1"
         private const val GATEWAY_V6 = "fdfe:dcba:9876::1"
-        private const val DNS_V4 = "172.19.0.2"
+        private const val DNS_V4 = "198.18.0.2"
         private const val DNS_V6 = "fdfe:dcba:9876::2"
 
         @Volatile
