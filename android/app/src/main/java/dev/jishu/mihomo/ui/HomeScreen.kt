@@ -97,6 +97,8 @@ fun HomeScreen(
                 connecting = state.connecting,
                 coreUp = state.coreUp,
                 error = state.lastError ?: state.coreError,
+                splitMode = state.splitMode,
+                splitPackages = state.splitPackages,
                 onToggle = onToggle,
                 onRetry = onRetryBoot,
             )
@@ -210,6 +212,8 @@ private fun StatusCard(
     connecting: Boolean,
     coreUp: Boolean,
     error: String?,
+    splitMode: String,
+    splitPackages: String,
     onToggle: () -> Unit,
     onRetry: () -> Unit = {},
 ) {
@@ -253,7 +257,7 @@ private fun StatusCard(
                 Text(
                     when {
                         error != null -> error
-                        running -> "点一下断开"
+                        running -> splitHint(splitMode, splitPackages) ?: "点一下断开"
                         connecting -> "请稍候"
                         else -> "点一下开始代理"
                     },
@@ -387,3 +391,19 @@ private fun StatusRing(running: Boolean, connecting: Boolean, hasError: Boolean)
 
 @Suppress("unused")
 private val Transparent = Color.Transparent
+/**
+ * 已连接状态下的副标题。
+ *
+ * 只在开了按应用分流时给出提示：否则用户连上后发现浏览器打不开，
+ * 会以为又坏了 —— 这正是最容易误判的场景。
+ * 返回 null 表示没有额外信息，调用方回落到「点一下断开」。
+ */
+private fun splitHint(splitMode: String, splitPackages: String): String? {
+    val count = splitPackages.split(',').count { it.isNotBlank() }
+    return when {
+        splitMode == "include" && count > 0 -> "已接管流量 · 仅代理 $count 个应用"
+        splitMode == "include" -> "已接管流量 · 尚未选择要代理的应用"
+        splitMode == "exclude" && count > 0 -> "已接管流量 · 已排除 $count 个应用"
+        else -> null
+    }
+}
