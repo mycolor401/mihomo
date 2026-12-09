@@ -1,6 +1,9 @@
 package dev.jishu.mihomo.ui
 
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,7 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -35,13 +38,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.AppViewModel
 import dev.jishu.mihomo.data.ProfileMeta
@@ -51,6 +57,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * 配置页。
+ *
+ * 设计原则：默认只显示普通用户真正会用到的东西 —— 导入订阅、看流量余额、分流开关。
+ * 内核参数（TUN 栈 / MTU / 日志级别）全部收进折叠的「高级设置」，
+ * 绝大多数人不需要知道它们存在，出问题时才展开。
+ */
 @Composable
 fun SettingsScreen(
     vm: AppViewModel,
@@ -63,7 +76,7 @@ fun SettingsScreen(
 ) {
     val scheme = MaterialTheme.colorScheme
     var url by rememberSaveable { mutableStateOf("") }
-    var mtuText by rememberSaveable { mutableStateOf(vm.mtu.toString()) }
+    var advancedOpen by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -73,21 +86,21 @@ fun SettingsScreen(
         item(key = "header") {
             PageHeader(
                 title = "配置",
-                subtitle = "订阅 · 内核 · 外观",
+                subtitle = if (profiles.isEmpty()) "先添加一个订阅" else "共 ${profiles.size} 个订阅",
                 modifier = Modifier.padding(vertical = 4.dp),
             )
         }
 
-        /* ---------- 订阅 ---------- */
+        /* ---------- 添加订阅（唯一的主操作） ---------- */
         item(key = "sub") {
             SectionCard {
-                CardLabel("添加订阅")
-                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("粘贴订阅链接", style = MaterialTheme.typography.bodySmall) },
+                    placeholder = {
+                        Text("粘贴订阅链接", style = MaterialTheme.typography.bodySmall)
+                    },
                     singleLine = true,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -100,32 +113,49 @@ fun SettingsScreen(
                         enabled = url.isNotBlank() && !state.busy,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (state.busy) "处理中…" else "导入并启用")
+                        Text(if (state.busy) "处理中…" else "导入")
                     }
                     OutlinedButton(onClick = onScan, enabled = !state.busy) {
-                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
                         Text("扫码")
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "支持 Clash 配置、base64 订阅、ss/vmess/trojan/vless/hysteria2 链接",
+                    "支持 Clash 配置、base64 订阅、ss / vmess / trojan / vless / hysteria2 链接",
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                 )
             }
         }
 
-        /* ---------- 已有订阅 ---------- */
+        /* ---------- 订阅列表 ---------- */
         if (profiles.isNotEmpty()) {
             item(key = "profiles") {
                 SectionCard {
+                    profiles.forEachIndexed { index, profile ->
+                        if (index > 0) {
+                            Spacer(Modifier.height(10.dp))
+                            HorizontalDivider(color = scheme.outlineVariant)
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        ProfileRow(
+                            profile = profile,
+                            active = profile.id == activeProfileId,
+                            busy = state.busy,
+                            onActivate = { vm.activateProfile(profile.id) },
+                            onRefresh = { vm.refreshProfile(profile.id) },
+                            onDelete = { vm.deleteProfile(profile.id) },
+                        )
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = scheme.outlineVariant)
+                    Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
-                            Text("自动更新订阅", style = MaterialTheme.typography.bodyMedium)
+                            Text("自动更新", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "启动时若超过 6 小时则重新拉取",
+                                "启动时超过 6 小时会重新拉取",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = scheme.onSurfaceVariant,
                             )
@@ -139,163 +169,129 @@ fun SettingsScreen(
                             ),
                         )
                     }
-
-                    profiles.forEach { profile ->
-                        Spacer(Modifier.height(10.dp))
-                        HorizontalDivider(color = scheme.outlineVariant)
-                        Spacer(Modifier.height(10.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    profile.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (profile.id == activeProfileId) scheme.primary else scheme.onSurface,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    "${formatBytes(profile.sizeBytes)} · " +
-                                        (if (profile.id == activeProfileId) "使用中" else "未启用"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant,
-                                )
-                            }
-                            if (profile.source == "url") {
-                                TextButton(onClick = { vm.refreshProfile(profile.id) }, enabled = !state.busy) {
-                                    Text("刷新", color = scheme.onSurfaceVariant)
-                                }
-                            }
-                            TextButton(onClick = { vm.activateProfile(profile.id) }) {
-                                Text(if (profile.id == activeProfileId) "重应用" else "启用", color = scheme.primary)
-                            }
-                            IconButton(onClick = { vm.deleteProfile(profile.id) }) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "删除",
-                                    tint = scheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-
-                        // 机场返回了 subscription-userinfo 才显示用量
-                        if (profile.trafficTotal > 0L || profile.expireAt > 0L) {
-                            Spacer(Modifier.height(8.dp))
-                            UsageBlock(profile)
-                        }
-                    }
                 }
             }
         }
 
         /* ---------- 分流 ---------- */
         item(key = "split") {
-            SectionCard(
-                modifier = Modifier.clickable { onOpenApps() },
-            ) {
+            SectionCard(modifier = Modifier.clickable { onOpenApps() }) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
                         Text("按应用分流", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            when (vm.splitMode) {
-                                "include" -> "只代理选中的应用"
-                                "exclude" -> "排除选中的应用"
-                                else -> "全量代理"
-                            },
+                            splitSummary(vm.splitMode, vm.splitPackages),
                             style = MaterialTheme.typography.labelSmall,
                             color = scheme.onSurfaceVariant,
                         )
                     }
-                    Text("进入", color = scheme.primary, style = MaterialTheme.typography.labelLarge)
+                    Text("设置", color = scheme.primary, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
 
-        /* ---------- 内核 ---------- */
-        item(key = "core") {
+        /* ---------- 高级设置（默认收起） ---------- */
+        item(key = "advanced") {
+            val arrow by animateFloatAsState(
+                targetValue = if (advancedOpen) 180f else 0f,
+                animationSpec = tween(200),
+                label = "adv",
+            )
             SectionCard {
-                CardLabel("内核")
-                Spacer(Modifier.height(10.dp))
-
-                // 一键恢复推荐参数：多数人不需要逐个调栈/MTU/日志级别
-                OutlinedButton(
-                    onClick = { vm.applyAutoConfig() },
-                    modifier = Modifier.fillMaxWidth(),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { advancedOpen = !advancedOpen },
                 ) {
-                    Text("一键自动配置", color = MaterialTheme.colorScheme.primary)
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Mixed 栈 · MTU 9000 · 日志信息级，保留当前分流设置",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                )
-
-                Spacer(Modifier.height(14.dp))
-                Text("TUN 栈", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("mixed" to "Mixed", "gvisor" to "gVisor", "system" to "System").forEach { (v, l) ->
-                        FilterChip(
-                            selected = vm.tunStack == v,
-                            onClick = { vm.setTunStack(v) },
-                            label = { Text(l) },
-                            colors = chipColors(),
-                            border = null,
+                    Column(Modifier.weight(1f)) {
+                        Text("高级设置", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (advancedOpen) "点击收起" else "一般不需要改",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
                         )
                     }
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Text("MTU", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = mtuText,
-                        onValueChange = { mtuText = it.filter(Char::isDigit).take(5) },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (advancedOpen) "收起" else "展开",
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp).rotate(arrow),
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Button(
-                        onClick = { mtuText.toIntOrNull()?.let(vm::setMtu) },
-                        enabled = mtuText.toIntOrNull() != null,
-                    ) {
-                        Text("应用")
-                    }
                 }
 
-                Spacer(Modifier.height(14.dp))
-                Text("日志级别", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(1 to "错误", 2 to "警告", 3 to "信息", 4 to "调试").forEach { (level, label) ->
-                        FilterChip(
-                            selected = vm.logLevel == level,
-                            onClick = { vm.setLogLevel(level) },
-                            label = { Text(label) },
-                            colors = chipColors(),
-                            border = null,
+                AnimatedVisibility(visible = advancedOpen) {
+                    Column {
+                        Spacer(Modifier.height(14.dp))
+
+                        OutlinedButton(
+                            onClick = { vm.applyAutoConfig() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("恢复推荐配置", color = scheme.primary)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Mixed 栈 · MTU 9000 · 日志信息级，保留当前分流",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
                         )
+
+                        Spacer(Modifier.height(16.dp))
+                        Text("TUN 栈", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("mixed" to "Mixed", "gvisor" to "gVisor", "system" to "System").forEach { (v, l) ->
+                                FilterChip(
+                                    selected = vm.tunStack == v,
+                                    onClick = { vm.setTunStack(v) },
+                                    label = { Text(l) },
+                                    colors = chipColors(),
+                                    border = null,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "新设备上的兼容问题，换 Mixed 通常就好了",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+
+                        Spacer(Modifier.height(16.dp))
+                        MtuEditor(vm = vm)
+
+                        Spacer(Modifier.height(16.dp))
+                        Text("日志级别", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1 to "错误", 2 to "警告", 3 to "信息", 4 to "调试").forEach { (level, label) ->
+                                FilterChip(
+                                    selected = vm.logLevel == level,
+                                    onClick = { vm.setLogLevel(level) },
+                                    label = { Text(label) },
+                                    colors = chipColors(),
+                                    border = null,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
-        /* ---------- 外观 ---------- */
+        /* ---------- 外观（一项） ---------- */
         item(key = "appearance") {
             SectionCard {
-                CardLabel("外观")
-                Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
                         Text("跟随壁纸取色", style = MaterialTheme.typography.bodyMedium)
                         Text(
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                "Material You，关闭则用青蓝品牌色"
+                                "关闭则使用青蓝品牌色"
                             } else {
-                                "需要 Android 12 及以上，当前为品牌色"
+                                "需要 Android 12 及以上"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = scheme.onSurfaceVariant,
@@ -314,39 +310,97 @@ fun SettingsScreen(
             }
         }
 
-        /* ---------- 关于 ---------- */
+        /* ---------- 关于（一行） ---------- */
         item(key = "about") {
             SectionCard {
-                CardLabel("关于")
-                Spacer(Modifier.height(8.dp))
-                InfoRow("核心", state.coreVersion.ifBlank { "未加载" })
-                InfoRow("控制接口", "127.0.0.1:9090")
-                InfoRow("TUN 模式", "VpnService fd 直通，无需 root")
-                InfoRow("许可证", "GPL-3.0")
+                Text(
+                    state.coreVersion.ifBlank { "内核未加载" } + " · GPL-3.0",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
             }
         }
     }
 }
 
+/** MTU 单独抽出来，因为它需要本地输入状态。 */
 @Composable
-private fun InfoRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun MtuEditor(vm: AppViewModel) {
+    val scheme = MaterialTheme.colorScheme
+    var text by rememberSaveable { mutableStateOf(vm.mtu.toString()) }
+
+    Text("MTU", style = MaterialTheme.typography.bodyMedium)
+    Spacer(Modifier.height(6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it.filter(Char::isDigit).take(5) },
             modifier = Modifier.weight(1f),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         )
-        Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.width(10.dp))
+        Button(
+            onClick = {
+                text.toIntOrNull()?.let(vm::setMtu)
+                text = vm.mtu.toString()
+            },
+            enabled = text.toIntOrNull() != null,
+        ) {
+            Text("应用")
+        }
     }
 }
 
-/**
- * 订阅用量块：已用/总量进度条 + 到期时间。
- *
- * 数据来自机场响应头 subscription-userinfo（见 UserInfoParser）。
- * 机场没给就整块不显示（调用方已判空）。
- */
+/** 单个订阅：名称 + 用量 + 三个操作。 */
+@Composable
+private fun ProfileRow(
+    profile: ProfileMeta,
+    active: Boolean,
+    busy: Boolean,
+    onActivate: () -> Unit,
+    onRefresh: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    profile.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (active) scheme.primary else scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (active) "使用中" else formatBytes(profile.sizeBytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) scheme.primary else scheme.onSurfaceVariant,
+                )
+            }
+            if (!active) {
+                TextButton(onClick = onActivate) { Text("启用", color = scheme.primary) }
+            } else if (profile.source == "url") {
+                TextButton(onClick = onRefresh, enabled = !busy) {
+                    Text("更新", color = scheme.onSurfaceVariant)
+                }
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Default.Delete, contentDescription = "删除", tint = scheme.onSurfaceVariant)
+            }
+        }
+
+        if (profile.trafficTotal > 0L || profile.expireAt > 0L) {
+            Spacer(Modifier.height(8.dp))
+            UsageBlock(profile)
+        }
+    }
+}
+
+/** 订阅用量：已用/总量进度条 + 剩余 + 到期。 */
 @Composable
 private fun UsageBlock(profile: ProfileMeta) {
     val scheme = MaterialTheme.colorScheme
@@ -356,10 +410,9 @@ private fun UsageBlock(profile: ProfileMeta) {
     } else {
         0f
     }
-    // 剩余不足 20% 或已到期，用错误色提醒
     val expired = profile.expireAt > 0L && profile.expireAt < System.currentTimeMillis()
-    val lowTraffic = profile.trafficTotal > 0L && ratio > 0.8f
-    val accent = if (expired || lowTraffic) scheme.error else scheme.primary
+    val low = profile.trafficTotal > 0L && ratio > 0.8f
+    val accent = if (expired || low) scheme.error else scheme.primary
 
     Column(Modifier.fillMaxWidth()) {
         if (profile.trafficTotal > 0L) {
@@ -391,12 +444,22 @@ private fun UsageBlock(profile: ProfileMeta) {
         if (profile.expireAt > 0L) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = (if (expired) "已过期 " else "到期 ") +
+                (if (expired) "已过期 " else "到期 ") +
                     SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(profile.expireAt)),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (expired) scheme.error else scheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+/** 分流状态一句话说清，不暴露 include/exclude 这种内部词。 */
+private fun splitSummary(mode: String, packages: String): String {
+    val count = packages.split(',').count { it.isNotBlank() }
+    return when (mode) {
+        "include" -> if (count > 0) "只代理 $count 个应用" else "只代理选中的应用（未选）"
+        "exclude" -> if (count > 0) "排除 $count 个应用" else "排除选中的应用（未选）"
+        else -> "全部应用走代理"
     }
 }
 
