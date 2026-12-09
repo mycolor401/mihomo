@@ -219,7 +219,93 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 	// 关键：把「有节点但没分组」的配置补全，否则客户端看不到任何可选节点
 	ensureGroups(doc)
 
+	// 剥离依赖 geo 数据文件的规则，避免内核启动时同步下载阻塞
+	stripGeoRules(doc)
+
 	return yaml.Marshal(doc)
+}
+
+// stripGeoRules 移除依赖 geo 数据文件的规则。
+//
+// 为什么必须做：GEOIP / GEOSITE 规则需要 GeoIP.dat / GeoSite.dat / Country.mmdb。
+// 这些文件首次运行时不存在，mihomo 会在 ApplyConfig 里**同步下载**（单次超时 90 秒），
+// 网络不好就直接把内核启动卡死 —— 表现为界面一直「内核启动中」，最后超时报错。
+//
+// 我们的 APK 不打包这些数据（geoip 16MB + geosite 4MB + mmdb 8MB），
+// 所以缺文件时就把这类规则跳过，保留其余规则不动；如果全被剥光了，
+// 补一条 MATCH 指向默认分组，保证流量仍然能走代理。
+func stripGeoRules(doc map[string]any) {
+	rules, ok := doc["rules"].([]any)
+	if !ok || len(rules) == 0 {
+		return
+	}
+
+	// geodata-mode 为 true 用 GeoIP.dat，否则用 Country.mmdb
+	geoMode := false
+	if g, ok := doc["geodata-mode"].(bool); ok {
+		geoMode = g
+	}
+
+	haveGeoIP := fileExists(C.Path.MMDB())
+	if geoMode {
+		haveGeoIP = fileExists(C.Path.GeoIP())
+	}
+	haveGeoSite := fileExists(C.Path.GeoSite())
+
+	if haveGeoIP && haveGeoSite {
+		return // 数据都在，不改动用户的规则
+	}
+
+	kept := make([]any, 0, len(rules))
+	for _, r := range rules {
+		s, ok := r.(string)
+		if !ok {
+			kept = append(kept, r)
+			continue
+		}
+		upper := strings.ToUpper(strings.TrimSpace(s))
+		if !haveGeoIP && strings.HasPrefix(upper, "GEOIP,") {
+			log.Warnln("[APP] 跳过 GEOIP 规则（缺 geo 数据文件）: %s", s)
+			continue
+		}
+		if !haveGeoSite && strings.HasPrefix(upper, "GEOSITE,") {
+			log.Warnln("[APP] 跳过 GEOSITE 规则（缺 GeoSite.dat）: %s", s)
+			continue
+		}
+		kept = append(kept, r)
+	}
+
+	// 全被剥光了就补 MATCH 兜底，否则流量不会走代理
+	if len(kept) == 0 {
+		if target := defaultGroupName(doc); target != "" {
+			kept = append(kept, "MATCH,"+target)
+		}
+	}
+	doc["rules"] = kept
+}
+
+// defaultGroupName 取一个可用的分组名：优先「节点选择」，否则第一个分组。
+func defaultGroupName(doc map[string]any) string {
+	groups, ok := doc["proxy-groups"].([]any)
+	if !ok || len(groups) == 0 {
+		return ""
+	}
+	for _, g := range groups {
+		if m, ok := g.(map[string]any); ok {
+			if n, _ := m["name"].(string); n == "节点选择" {
+				return n
+			}
+		}
+	}
+	return firstGroupName(groups)
+}
+
+func fileExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir() && st.Size() > 0
 }
 
 // ensureGroups 在缺少 proxy-groups 时补一组默认分组。
