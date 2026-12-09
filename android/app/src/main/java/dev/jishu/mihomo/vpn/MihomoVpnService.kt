@@ -27,11 +27,6 @@ import java.io.File
 /**
  * VPN 前台服务：本 App 唯一“建网”的地方。
  *
- * 职责边界：
- *   1. 用 VpnService.Builder 建立 TUN（地址、路由、DNS 全在这里定）；
- *   2. 把 TUN 的 fd 交给 Go 核心，核心只负责 fd 上的转发；
- *   3. 本 App 自身加进 disallowed 列表，避免自己的出站被自己的 TUN 抓回去。
- *
  * 断开 ≠ 停内核：断开时降级成“无 TUN 模式”重载一次，
  * 这样没连 VPN 也能在代理页看到节点、测速。
  */
@@ -90,7 +85,7 @@ class MihomoVpnService : VpnService() {
 
     private fun buildTun(mtu: Int): ParcelFileDescriptor {
         val builder = Builder()
-            .setSession("Mihomo")
+            .setSession("Chuanyun")
             .setMtu(mtu)
             .addAddress(GATEWAY_V4, 30)
             .addAddress(GATEWAY_V6, 126)
@@ -106,7 +101,13 @@ class MihomoVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
-        return builder.establish() ?: error("建立 TUN 失败：VPN 授权被拒绝或已被其他 VPN 占用")
+        // establish() 返回 null 的常见原因：已有别的 VPN 占着（Android 同时只允许一个）
+        return builder.establish() ?: run {
+            lastError = "建立 TUN 失败：可能已有其它 VPN（如 Clash Meta / 系统 VPN）在运行，" +
+                "请先在设置里关掉它再试"
+            Log.e(TAG, "establish() returned null")
+            error(lastError!!)
+        }
     }
 
     private suspend fun shutdown() {
