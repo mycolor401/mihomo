@@ -105,6 +105,7 @@ class MihomoVpnService : VpnService() {
                 "off",
                 "",
                 "127.0.0.1:$port",
+                prefs.mode,
             )
 
             // hub.ApplyConfig 是异步的：TUN 起不来时内核只在自己日志里记 error，
@@ -252,6 +253,7 @@ class MihomoVpnService : VpnService() {
                     prefs.splitMode,
                     prefs.splitPackages,
                     "127.0.0.1:$port",
+                    prefs.mode,
                 )
             }.onFailure {
                 Log.w(TAG, "降级为无 TUN 模式失败，直接停内核", it)
