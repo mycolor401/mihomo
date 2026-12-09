@@ -296,11 +296,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setMode(mode: String) {
+        if (prefs.mode == mode) return
         prefs.mode = mode
         _state.update { it.copy(mode = mode) }
-        viewModelScope.launch(Dispatchers.IO) {
-            api().call("/configs", "PATCH", modeBody(mode))
-            refresh(forceProxies = true)
+
+        // 不能走 PATCH /configs。
+        //
+        // cmfa 构建里 hub/route/patch_android.go 的 init() 会 SetEmbedMode(true)，
+        // 而 configs.go 是 `if !embedMode { r.Patch("/", patchConfigs) }` ——
+        // 路由压根不注册，请求实测返回 405 Allow: GET。
+        // 之前就是这么写的：点了没反应，界面一直停在旧模式。
+        //
+        // 改成「写 prefs + 重新装载内核」：Core.load 已带 mode 参数并强制覆盖配置，
+        // 这条路径是验证过能生效的（和启动时装载同一条）。
+        viewModelScope.launch {
+            if (MihomoVpnService.active) restart() else reloadWithoutTun()
         }
     }
 
@@ -518,7 +528,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 同步进状态流：概览副标题要立刻反映「只代理 N 个应用」，
         // 否则用户改完分流回到概览，看到的还是旧描述。
         _state.update { it.copy(splitMode = mode, splitPackages = joined) }
-        if (MihomoVpnService.active) restart()
+
+        // 直连模式下分流形同虚设：流量就算进了 TUN 也被全部放行直连，
+        // 用户设了「只代理这几个应用」却发现谷歌/TG 全打不开，很难自己想到是这个原因。
+        // 设分流显然意味着用户想走代理，这里直接纠正回规则模式并说明。
+        val needModeFix = mode != "off" && prefs.mode == "direct"
+        if (needModeFix) {
+            prefs.mode = "rule"
+            _state.update {
+                it.copy(
+                    mode = "rule",
+                    importHint = "已切回规则模式：直连模式下分流不生效，流量不会走代理",
+                )
+            }
+        }
+
+        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
     }
 
     /* ---------- 一键自动配置 ---------- */
