@@ -1,5 +1,6 @@
 package dev.jishu.mihomo.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -13,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,10 +22,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.FilterChip
@@ -37,11 +38,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -50,6 +49,12 @@ import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.UiState
 import dev.jishu.mihomo.data.formatBytes
 
+/**
+ * 概览页。
+ *
+ * 布局原则：一屏内把「现在什么状态 / 还能做什么」说清楚，不做视觉轰炸。
+ * 顶部一张状态卡（整块可点），下面三张信息卡：流量、节点、模式。
+ */
 @Composable
 fun HomeScreen(
     state: UiState,
@@ -57,281 +62,298 @@ fun HomeScreen(
     onMode: (String) -> Unit,
     onShowLogs: () -> Unit,
     onOpenProxies: () -> Unit,
+    onDismissHint: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp),
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f)) {
-                Text("穿云", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    state.coreVersion.ifBlank { "内核未加载" },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-            IconButton(onClick = onShowLogs) {
-                Icon(Icons.Default.List, contentDescription = "日志", tint = scheme.onSurfaceVariant)
+        item(key = "header") {
+            PageHeader(
+                title = "穿云",
+                subtitle = state.coreVersion.ifBlank { "内核未加载" },
+                modifier = Modifier.padding(vertical = 4.dp),
+            ) {
+                IconButton(onClick = onShowLogs) {
+                    Icon(Icons.Default.List, contentDescription = "日志", tint = scheme.onSurfaceVariant)
+                }
             }
         }
 
-        Spacer(Modifier.height(26.dp))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            PowerDial(
+        item(key = "status") {
+            StatusCard(
                 running = state.running,
                 connecting = state.connecting,
+                coreUp = state.coreUp,
+                error = state.lastError,
                 onToggle = onToggle,
             )
         }
 
-        Spacer(Modifier.height(22.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            StatCell("上行", formatBytes(state.traffic.up), Modifier.weight(1f), scheme.primary)
-            StatCell("下行", formatBytes(state.traffic.down), Modifier.weight(1f), scheme.secondary)
-            StatCell("连接", state.traffic.connections.toString(), Modifier.weight(1f))
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        SectionCard {
-            Text("当前节点", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Dot(if (state.running) Good else scheme.onSurfaceVariant)
-                RowSpacer(8)
-                Text(
-                    state.currentProxy.ifBlank { if (state.running) "未选择" else "未连接" },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "切换",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = scheme.primary,
+        // 导入/切换订阅后的即时反馈：让用户知道到底解析出多少节点
+        state.importHint?.let { hint ->
+            item(key = "hint") {
+                Row(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { onOpenProxies() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                )
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        SectionCard {
-            Text("模式", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("rule" to "规则", "global" to "全局", "direct" to "直连").forEach { (value, label) ->
-                    FilterChip(
-                        selected = state.mode == value,
-                        onClick = { onMode(value) },
-                        label = { Text(label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = scheme.primaryContainer,
-                            selectedLabelColor = scheme.onPrimaryContainer,
-                            containerColor = scheme.surfaceVariant,
-                            labelColor = scheme.onSurfaceVariant,
-                        ),
-                        border = null,
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(scheme.secondaryContainer.copy(alpha = 0.55f))
+                        .clickable { onDismissHint() }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "知道了",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSecondaryContainer.copy(alpha = 0.7f),
                     )
                 }
             }
         }
 
-        state.lastError?.let { err ->
-            Spacer(Modifier.height(16.dp))
-            // 错误卡片用 errorContainer 实底 —— 连不上是最需要一眼看到的信息
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(scheme.errorContainer)
-                    .padding(16.dp),
-            ) {
-                Text(
-                    "连接失败",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = scheme.onErrorContainer,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onErrorContainer,
-                )
+        item(key = "traffic") {
+            SectionCard {
+                CardLabel("流量")
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    StatCell("上传", formatBytes(state.traffic.up), Modifier.weight(1f), scheme.primary)
+                    StatCell("下载", formatBytes(state.traffic.down), Modifier.weight(1f), scheme.secondary)
+                    StatCell("连接", state.traffic.connections.toString(), Modifier.weight(1f))
+                }
             }
         }
 
-        Spacer(Modifier.height(28.dp))
+        item(key = "node") {
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        CardLabel("当前节点")
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Dot(if (state.running) Good else scheme.onSurfaceVariant)
+                            RowSpacer(8)
+                            Text(
+                                state.currentProxy.ifBlank { if (state.running) "未选择" else "未连接" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Text(
+                        "切换",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenProxies() }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+
+        item(key = "mode") {
+            SectionCard {
+                CardLabel("模式")
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("rule" to "规则", "global" to "全局", "direct" to "直连").forEach { (value, label) ->
+                        FilterChip(
+                            selected = state.mode == value,
+                            onClick = { onMode(value) },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = scheme.primaryContainer,
+                                selectedLabelColor = scheme.onPrimaryContainer,
+                                containerColor = scheme.surfaceVariant,
+                                labelColor = scheme.onSurfaceVariant,
+                            ),
+                            border = null,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 /**
- * 主开关：外圈状态灯环 + 内圈电源球。
+ * 状态卡：整块可点，左边一个小状态环，右边是状态文字 + 操作提示。
  *
- * 中心不再放静态图标，改成会动的指示：
- *  - 未连接：空心圆 + 实心点（安静）
- *  - 连接中：三段弧旋转，外环加速
- *  - 已连接：实心点 + 向外扩散的波纹
+ * 环的三种形态（都自绘，不用图标资源）：
+ *  - 未连接：灰色轨道 + 空心圆
+ *  - 连接中：一段弧持续旋转
+ *  - 已连接：完整渐变环 + 呼吸光晕
  */
 @Composable
-private fun PowerDial(running: Boolean, connecting: Boolean, onToggle: () -> Unit) {
+private fun StatusCard(
+    running: Boolean,
+    connecting: Boolean,
+    coreUp: Boolean,
+    error: String?,
+    onToggle: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
-    val spinning = running || connecting
 
-    val infinite = rememberInfiniteTransition(label = "dial")
-    val angle by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (connecting) 1100 else 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "angle",
-    )
-    val glow by animateFloatAsState(
-        targetValue = if (spinning) 1f else 0f,
+    val container by animateColorAsState(
+        targetValue = when {
+            error != null -> scheme.errorContainer.copy(alpha = 0.55f)
+            running -> scheme.primaryContainer.copy(alpha = 0.55f)
+            else -> scheme.surface
+        },
         animationSpec = tween(400),
-        label = "glow",
+        label = "container",
     )
 
-    Box(Modifier.size(236.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val stroke = 7.dp.toPx()
-            val radius = size.minDimension / 2 - stroke
-            drawCircle(color = scheme.outlineVariant, radius = radius, style = Stroke(width = stroke))
-            if (glow > 0.01f) {
-                rotate(angle) {
-                    drawArc(
-                        brush = Brush.sweepGradient(
-                            0f to Color.Transparent,
-                            0.55f to scheme.primary,
-                            1f to scheme.secondary,
-                        ),
-                        startAngle = 0f,
-                        sweepAngle = 300f,
-                        useCenter = false,
-                        topLeft = Offset(stroke / 2, stroke / 2),
-                        size = Size(size.width - stroke, size.height - stroke),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round),
-                        alpha = glow,
-                    )
-                }
-            }
-        }
-
-        Box(
-            Modifier
-                .size(168.dp)
-                .shadow(
-                    elevation = if (spinning) 26.dp else 5.dp,
-                    shape = CircleShape,
-                    ambientColor = scheme.primary,
-                    spotColor = scheme.primary,
-                )
-                .clip(CircleShape)
-                .background(
-                    if (running) {
-                        Brush.radialGradient(listOf(scheme.secondary, scheme.primary))
-                    } else {
-                        Brush.radialGradient(listOf(scheme.surfaceVariant, scheme.surface))
-                    },
-                )
-                .clickable { onToggle() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                DialCore(running = running, connecting = connecting)
-                Spacer(Modifier.height(10.dp))
+    SectionCard(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(container)
+            .clickable { onToggle() },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            StatusRing(running = running, connecting = connecting, hasError = error != null)
+            Spacer(Modifier.size(16.dp))
+            Column(Modifier.weight(1f)) {
                 Text(
                     when {
-                        connecting && !running -> "连接中…"
-                        connecting -> "断开中…"
-                        running -> "已连接"
-                        else -> "点击连接"
+                        error != null -> "连接失败"
+                        connecting && !running -> "正在建立隧道…"
+                        connecting -> "正在断开…"
+                        running -> "已接管流量"
+                        coreUp -> "就绪，未接管流量"
+                        else -> "内核启动中…"
                     },
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (running) scheme.onPrimary else scheme.onSurfaceVariant,
+                    color = if (error != null) scheme.onErrorContainer else scheme.onSurface,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    when {
+                        error != null -> error
+                        running -> "点一下断开"
+                        connecting -> "请稍候"
+                        else -> "点一下开始代理"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (error != null) scheme.onErrorContainer else scheme.onSurfaceVariant,
+                    maxLines = 3,
                 )
             }
         }
     }
 }
 
-/** 中心的状态指示动画，全部自绘，不依赖图标资源。 */
+/** 84dp 的状态环，比原来 236dp 的电源球克制得多。 */
 @Composable
-private fun DialCore(running: Boolean, connecting: Boolean) {
+private fun StatusRing(running: Boolean, connecting: Boolean, hasError: Boolean) {
     val scheme = MaterialTheme.colorScheme
-    val infinite = rememberInfiniteTransition(label = "core")
+    val active = running || connecting
 
+    val infinite = rememberInfiniteTransition(label = "ring")
     val spin by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(
+            animation = tween(if (connecting) 900 else 2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
         label = "spin",
     )
     val pulse by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1700, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart),
         label = "pulse",
     )
+    val glow by animateFloatAsState(if (active) 1f else 0f, tween(350), label = "glow")
 
-    Canvas(Modifier.size(60.dp)) {
-        val radius = size.minDimension / 2
-        when {
-            connecting -> {
-                // 三段弧旋转：明确的“正在做事”
-                val stroke = 5.dp.toPx()
-                val color = if (running) scheme.onPrimary else scheme.primary
-                rotate(spin) {
-                    repeat(3) { i ->
-                        drawArc(
-                            color = color,
-                            startAngle = i * 120f,
-                            sweepAngle = 66f,
-                            useCenter = false,
-                            topLeft = Offset(stroke / 2, stroke / 2),
-                            size = Size(size.width - stroke, size.height - stroke),
-                            style = Stroke(width = stroke, cap = StrokeCap.Round),
+    val ringColor = when {
+        hasError -> scheme.error
+        running -> scheme.primary
+        else -> scheme.outlineVariant
+    }
+
+    Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = 6.dp.toPx()
+            val r = size.minDimension / 2 - stroke
+
+            // 轨道
+            drawCircle(color = ringColor.copy(alpha = 0.22f), radius = r, style = Stroke(width = stroke))
+
+            when {
+                // 连接中：一段弧旋转
+                connecting -> rotate(spin) {
+                    drawArc(
+                        color = ringColor,
+                        startAngle = 0f,
+                        sweepAngle = 90f,
+                        useCenter = false,
+                        topLeft = Offset(stroke / 2, stroke / 2),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        style = Stroke(width = stroke, cap = StrokeCap.Round),
+                    )
+                }
+
+                // 已连接：完整渐变环 + 光晕
+                running -> {
+                    if (glow > 0.01f) {
+                        drawCircle(
+                            color = ringColor.copy(alpha = 0.16f * (1f - pulse)),
+                            radius = r * (1f + pulse * 0.35f),
                         )
                     }
+                    drawArc(
+                        brush = Brush.sweepGradient(listOf(ringColor, scheme.secondary, ringColor)),
+                        startAngle = -90f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = Offset(stroke / 2, stroke / 2),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        style = Stroke(width = stroke, cap = StrokeCap.Round),
+                    )
                 }
             }
+        }
 
-            running -> {
-                // 实心点 + 向外扩散的波纹：持续“活着”
-                drawCircle(
-                    color = scheme.onPrimary.copy(alpha = 0.22f * (1f - pulse)),
-                    radius = radius * (0.42f + pulse * 0.58f),
-                )
-                drawCircle(color = scheme.onPrimary, radius = radius * 0.38f)
-            }
-
-            else -> {
-                // 静止：空心圆 + 中心小点
-                val stroke = 4.dp.toPx()
-                drawCircle(
-                    color = scheme.onSurfaceVariant.copy(alpha = 0.45f),
-                    radius = radius * 0.55f,
-                    style = Stroke(width = stroke),
-                )
-                drawCircle(
-                    color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    radius = radius * 0.15f,
-                )
-            }
+        // 中心：已连接是实心点，否则是空心圈
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        hasError -> scheme.error.copy(alpha = 0.15f)
+                        running -> scheme.primary.copy(alpha = 0.18f)
+                        else -> scheme.surfaceVariant
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(if (running) 12.dp else 10.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            hasError -> scheme.error
+                            running -> scheme.primary
+                            else -> scheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        },
+                    ),
+            )
         }
     }
 }
