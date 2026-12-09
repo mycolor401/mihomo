@@ -38,13 +38,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 端口变化时重建 API 客户端。 */
     private var apiPort: Int = 0
-    private var api: ClashApi = ClashApi(prefs.secret, prefs.controllerPort.takeIf { it > 0 } ?: 19090)
-        .also { apiPort = prefs.controllerPort.takeIf { it > 0 } ?: 19090 }
+    private var api: ClashApi = ClashApi(prefs.secret, prefs.controllerPort.takeIf { it > 0 } ?: DEFAULT_PORT)
+        .also { apiPort = prefs.controllerPort.takeIf { it > 0 } ?: DEFAULT_PORT }
 
+    /**
+     * 取当前可用的控制端口。
+     *
+     * 只认 prefs —— Service 与 ViewModel 装载内核时都会写它，是唯一真相源。
+     * 之前优先读 MihomoVpnService.controllerPort，但那个值一旦设过就不再变，
+     * 断开后重载/重试换了端口，api() 仍连着旧端口，导致「内核明明在跑却读不到数据」。
+     */
     private fun api(): ClashApi {
-        val port = MihomoVpnService.controllerPort.takeIf { it > 0 }
-            ?: prefs.controllerPort.takeIf { it > 0 }
-            ?: 19090
+        val port = prefs.controllerPort.takeIf { it > 0 } ?: DEFAULT_PORT
         if (port != apiPort) {
             apiPort = port
             api = ClashApi(prefs.secret, port)
@@ -103,21 +108,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 手动重试启动内核（界面上「重试」按钮调用）。 */
+    /** 手动重试启动内核：先彻底停掉再重新装载，避免旧监听占着端口。 */
     fun retryBootCore() {
-        _state.update { it.copy(coreError = null, coreUp = false) }
+        _state.update { it.copy(coreError = null, coreUp = false, lastError = null) }
         viewModelScope.launch {
-            preloadCore()
-            // 重新装载后立刻探一次，让 UI 马上有反应
+            withContext(Dispatchers.IO) {
+                // 关键：不清干净的话，旧实例还占着端口，重载会失败
+                runCatching { Core.stop() }
+                MihomoVpnService.clearError()
+            }
+            delay(200)
+            preloadCore(force = true)
             delay(300)
             refresh(forceProxies = true)
+            // 重试也要有超时守护，否则又会无限停在「启动中」
+            bootWatchdog()
         }
     }
 
     /* ---------- 内核装载 ---------- */
 
-    private suspend fun preloadCore() = withContext(Dispatchers.IO) {
-        if (MihomoVpnService.active || Core.loaded) return@withContext
+    /**
+     * 装载无 TUN 内核。
+     *
+     * 不能用 Core.loaded 做跳过条件 —— 它在 Go.load 返回时就置 true，
+     * 哪怕端口实际没绑上（ApplyConfig 不报错）。那样重试按钮会完全失效。
+     * 这里改成只看 VPN 是否在跑，其余交给调用方决定是否重载。
+     */
+    private suspend fun preloadCore(force: Boolean = false) = withContext(Dispatchers.IO) {
+        if (MihomoVpnService.active) return@withContext
+        if (!force && Core.loaded && coreApiAlive()) return@withContext
         try {
             val port = pickPort()
             val config = store.ensureRuntimeConfig()
@@ -136,9 +156,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 内核控制接口是否真的在响应。 */
+    private fun coreApiAlive(): Boolean = api().call("/configs").obj() != null
+
     private suspend fun reloadWithoutTun() = withContext(Dispatchers.IO) {
         if (MihomoVpnService.active) return@withContext
         try {
+            // 先停掉：否则旧实例还占着上一个端口，重载会叠加监听
+            runCatching { Core.stop() }
             val port = pickPort()
             val config = store.ensureRuntimeConfig()
             Core.init(MihomoVpnService.homeDirOf(getApplication()))
@@ -193,7 +218,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     ready = true,
                     // coreError 由装载流程负责写/清，轮询不动它，否则错误一闪就没了
                     lastError = err ?: prev.lastError,
-                    connecting = false,
+                    // 注意：只有确认「不是在建隧道」时才清 connecting。
+                    // 以前无条件置 false，导致 TUN 还在建时界面闪回「未连接」。
+                    connecting = if (vpnUp) false else prev.connecting,
                 )
             }
             if (_connections.value.isNotEmpty()) _connections.value = emptyList()
@@ -217,6 +244,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val next = _state.value.copy(
             running = vpnUp,
             coreUp = true,
+            // 内核已经能响应了，就清掉启动阶段的错误，否则旧错误永远挂在界面上
+            coreError = null,
             connecting = false,
             ready = true,
             mode = mode,
@@ -501,7 +530,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun beginConnecting() {
-        _state.update { it.copy(connecting = true, lastError = null) }
+        // 每次新尝试都清掉上一次的失败原因，否则旧错误会永远挂在界面上
+        MihomoVpnService.clearError()
+        _state.update { it.copy(connecting = true, lastError = null, coreError = null) }
         connectWatchdog?.cancel()
         connectWatchdog = viewModelScope.launch {
             delay(CONNECT_TIMEOUT)
@@ -545,7 +576,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(lastError = message, connecting = false) }
     }
 
-    fun dismissError() = _state.update { it.copy(lastError = null) }
+    fun dismissError() {
+        MihomoVpnService.clearError()
+        _state.update { it.copy(lastError = null, coreError = null) }
+    }
 
     fun dismissHint() = _state.update { it.copy(importHint = null) }
 
@@ -556,6 +590,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val TEST_CONCURRENCY = 8
         private const val CONNECT_TIMEOUT = 15_000L
         private const val CORE_BOOT_TIMEOUT = 20_000L
+        private const val DEFAULT_PORT = 19090
         private const val TEST_URL = "http://www.gstatic.com/generate_204"
         private const val AUTO_UPDATE_INTERVAL = 6 * 60 * 60 * 1000L
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")
