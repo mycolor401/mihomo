@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -41,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -52,8 +54,8 @@ import dev.jishu.mihomo.data.formatBytes
 /**
  * 概览页。
  *
- * 布局原则：一屏内把「现在什么状态 / 还能做什么」说清楚，不做视觉轰炸。
- * 顶部一张状态卡（整块可点），下面三张信息卡：流量、节点、模式。
+ * 布局原则：一屏之内把「现在什么状态 / 还能做什么」说清楚，不做视觉轰炸。
+ * 顶部一张状态卡（可点即开关），下面三张信息卡：流量、节点、模式。
  */
 @Composable
 fun HomeScreen(
@@ -63,12 +65,18 @@ fun HomeScreen(
     onShowLogs: () -> Unit,
     onOpenProxies: () -> Unit,
     onDismissHint: () -> Unit = {},
+    onRetryBoot: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 8.dp, bottom = 24.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = PagePadding,
+            end = PagePadding,
+            top = 8.dp,
+            bottom = 24.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "header") {
@@ -88,8 +96,9 @@ fun HomeScreen(
                 running = state.running,
                 connecting = state.connecting,
                 coreUp = state.coreUp,
-                error = state.lastError,
+                error = state.lastError ?: state.coreError,
                 onToggle = onToggle,
+                onRetry = onRetryBoot,
             )
         }
 
@@ -193,7 +202,7 @@ fun HomeScreen(
  * 环的三种形态（都自绘，不用图标资源）：
  *  - 未连接：灰色轨道 + 空心圆
  *  - 连接中：一段弧持续旋转
- *  - 已连接：完整渐变环 + 呼吸光晕
+ *  - 已连接：完整环 + 呼吸光晕
  */
 @Composable
 private fun StatusCard(
@@ -202,6 +211,7 @@ private fun StatusCard(
     coreUp: Boolean,
     error: String?,
     onToggle: () -> Unit,
+    onRetry: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
 
@@ -227,6 +237,7 @@ private fun StatusCard(
             Column(Modifier.weight(1f)) {
                 Text(
                     when {
+                        error != null && !coreUp -> "内核没起来"
                         error != null -> "连接失败"
                         connecting && !running -> "正在建立隧道…"
                         connecting -> "正在断开…"
@@ -250,6 +261,22 @@ private fun StatusCard(
                     color = if (error != null) scheme.onErrorContainer else scheme.onSurfaceVariant,
                     maxLines = 3,
                 )
+
+                // 内核起不来时给一个明确的重试入口，而不是让用户干等
+                if (error != null && !coreUp && !connecting) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = onRetry,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            "重试启动内核",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onErrorContainer,
+                        )
+                    }
+                }
             }
         }
     }
@@ -357,3 +384,6 @@ private fun StatusRing(running: Boolean, connecting: Boolean, hasError: Boolean)
         }
     }
 }
+
+@Suppress("unused")
+private val Transparent = Color.Transparent
