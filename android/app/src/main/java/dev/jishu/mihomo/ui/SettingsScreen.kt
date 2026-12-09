@@ -217,6 +217,21 @@ fun SettingsScreen(
                 CardLabel("内核")
                 Spacer(Modifier.height(10.dp))
 
+                // 一键恢复推荐参数：多数人不需要逐个调栈/MTU/日志级别
+                OutlinedButton(
+                    onClick = { vm.applyAutoConfig() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("一键自动配置", color = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Mixed 栈 · MTU 9000 · 日志信息级，保留当前分流设置",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+
+                Spacer(Modifier.height(14.dp))
                 Text("TUN 栈", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
