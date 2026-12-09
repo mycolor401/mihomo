@@ -13,7 +13,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * 配置仓库：负责订阅下载、格式转换、配置落盘、生成运行配置。
+ * 配置仓库：负责订阅下载、格式转换、用量解析、配置落盘。
  *
  * 尽量保留订阅原文；只有订阅不是 Clash 格式时（base64 / 分享链接）才做一次转换；
  * controller / tun / dns 段的注入统一由 Go 侧完成。
@@ -44,21 +44,36 @@ class ConfigStore(private val context: Context) {
     }
 
     fun importFromUrl(url: String, name: String? = null): ProfileMeta {
-        val body = download(url)
-        val meta = importFromText(body, name ?: nameFromUrl(url))
-            .copy(source = "url", url = url)
+        val result = download(url)
+        val meta = importFromText(result.body, name ?: nameFromUrl(url))
+            .copy(
+                source = "url",
+                url = url,
+                trafficTotal = result.userInfo?.trafficTotal ?: 0L,
+                trafficUsed = result.userInfo?.trafficUsed ?: 0L,
+                expireAt = result.userInfo?.expireAt ?: 0L,
+            )
         saveProfiles(profiles().map { if (it.id == meta.id) meta else it })
         return meta
     }
 
+    /** 重新下载订阅：配置与用量一起更新。 */
     fun refreshProfile(id: String): ProfileMeta {
         val meta = profiles().firstOrNull { it.id == id } ?: error("配置不存在")
         if (meta.url.isBlank()) error("该配置不是订阅，无法刷新")
 
+        val result = download(meta.url)
         val file = File(profileDir, "$id.yaml")
-        file.writeText(download(meta.url))
+        file.writeText(result.body)
 
-        val updated = meta.copy(updatedAt = System.currentTimeMillis(), sizeBytes = file.length())
+        val updated = meta.copy(
+            updatedAt = System.currentTimeMillis(),
+            sizeBytes = file.length(),
+            // 机场这次没返回用量头，就保留上次的值，不要清零
+            trafficTotal = result.userInfo?.trafficTotal ?: meta.trafficTotal,
+            trafficUsed = result.userInfo?.trafficUsed ?: meta.trafficUsed,
+            expireAt = result.userInfo?.expireAt ?: meta.expireAt,
+        )
         saveProfiles(profiles().map { if (it.id == id) updated else it })
         return updated
     }
@@ -70,27 +85,36 @@ class ConfigStore(private val context: Context) {
         return "订阅 $stamp"
     }
 
+    /** 下载结果：归一化后的配置 + 可选的用量信息。 */
+    private data class DownloadResult(
+        val body: String,
+        val userInfo: UserInfoParser.UserInfo?,
+    )
+
     /**
-     * 下载并归一化成 Clash 配置。
+     * 下载并归一化成 Clash 配置，同时解析订阅用量。
      *
      * 输入可以是任何订阅地址：Clash YAML、base64 订阅、分享链接列表。
      */
-    private fun download(url: String): String {
+    private fun download(url: String): DownloadResult {
         val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        val body = http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("订阅下载失败：HTTP ${resp.code}")
-            resp.body?.string() ?: error("订阅内容为空")
-        }
 
-        // 不是 Clash 就尝试转换
-        val config = SubscriptionConverter.toClash(body) ?: body
-        if (!looksLikeClash(config)) {
-            error(
-                "订阅内容认不出来：既不是 Clash 配置，也没解析出可用节点。\n" +
-                    "支持：Clash YAML、base64 订阅、ss/vmess/trojan/vless/hysteria2 链接",
-            )
+        return http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("订阅下载失败：HTTP ${resp.code}")
+
+            // 机场通常在响应头带 subscription-userinfo
+            val userInfo = UserInfoParser.parse(resp.header("subscription-userinfo"))
+
+            val body = resp.body?.string() ?: error("订阅内容为空")
+            val config = SubscriptionConverter.toClash(body) ?: body
+            if (!looksLikeClash(config)) {
+                error(
+                    "订阅内容认不出来：既不是 Clash 配置，也没解析出可用节点。\n" +
+                        "支持：Clash YAML、base64 订阅、ss/vmess/trojan/vless/hysteria2 链接",
+                )
+            }
+            DownloadResult(config, userInfo)
         }
-        return config
     }
 
     private fun looksLikeClash(text: String): Boolean {
@@ -136,7 +160,7 @@ class ConfigStore(private val context: Context) {
     fun validate(path: String): String? = Core.testConfig(path)
 
     companion object {
-        private const val USER_AGENT = "mihomo-android/1.2 (clash-meta)"
+        private const val USER_AGENT = "clash.meta"
 
         val DEFAULT_CONFIG = """
             # 穿云 · 默认配置
