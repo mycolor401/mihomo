@@ -26,7 +26,7 @@ func tunOf(t *testing.T, doc map[string]any) map[string]any {
 }
 
 func TestBuildConfigInjectsTunDescriptor(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 42, "gvisor", 8500, "s3cr3t", SplitOff, "")
+	out, err := buildConfig([]byte("proxies: []\n"), 42, "gvisor", 8500, "s3cr3t", SplitOff, "", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -44,6 +44,7 @@ func TestBuildConfigInjectsTunDescriptor(t *testing.T) {
 	if tun["mtu"] != 8500 {
 		t.Errorf("tun.mtu 应为 8500，实际 %v", tun["mtu"])
 	}
+	// 无 root 环境下改系统路由会失败，这两项必须是 false
 	if tun["auto-route"] != false {
 		t.Errorf("tun.auto-route 必须为 false，实际 %v", tun["auto-route"])
 	}
@@ -54,7 +55,7 @@ func TestBuildConfigInjectsTunDescriptor(t *testing.T) {
 
 func TestBuildConfigForcesLoopbackController(t *testing.T) {
 	raw := []byte("external-controller: 0.0.0.0:9090\nsecret: leaked\n")
-	out, err := buildConfig(raw, 0, "", 0, "", SplitOff, "")
+	out, err := buildConfig(raw, 0, "", 0, "", SplitOff, "", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -69,7 +70,7 @@ func TestBuildConfigForcesLoopbackController(t *testing.T) {
 }
 
 func TestBuildConfigDefaults(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 0, "", 0, "abc", SplitOff, "")
+	out, err := buildConfig([]byte("proxies: []\n"), 0, "", 0, "abc", SplitOff, "", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -94,7 +95,7 @@ func TestBuildConfigDefaults(t *testing.T) {
 }
 
 func TestBuildConfigInjectsDefaultDNS(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 7, "mixed", 9000, "", SplitOff, "")
+	out, err := buildConfig([]byte("proxies: []\n"), 7, "mixed", 9000, "", SplitOff, "", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -112,7 +113,7 @@ func TestBuildConfigInjectsDefaultDNS(t *testing.T) {
 
 func TestBuildConfigKeepsUserDNS(t *testing.T) {
 	raw := []byte("dns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [1.1.1.1]\n")
-	out, err := buildConfig(raw, 9, "system", 1500, "", SplitOff, "")
+	out, err := buildConfig(raw, 9, "system", 1500, "", SplitOff, "", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -123,13 +124,13 @@ func TestBuildConfigKeepsUserDNS(t *testing.T) {
 }
 
 func TestBuildConfigRejectsBrokenYAML(t *testing.T) {
-	if _, err := buildConfig([]byte("proxies: [:::\n"), 0, "", 0, "", SplitOff, ""); err == nil {
+	if _, err := buildConfig([]byte("proxies: [:::\n"), 0, "", 0, "", SplitOff, "", "", ""); err == nil {
 		t.Fatal("非法 YAML 应当报错")
 	}
 }
 
 func TestBuildConfigStackFallback(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 3, "", 9000, "", SplitOff, "")
+	out, err := buildConfig([]byte("proxies: []\n"), 3, "", 9000, "", SplitOff, "", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -139,7 +140,7 @@ func TestBuildConfigStackFallback(t *testing.T) {
 }
 
 func TestBuildConfigDNSHijackAlwaysAny53(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 11, "mixed", 9000, "", SplitOff, "")
+	out, err := buildConfig([]byte("proxies: []\n"), 11, "mixed", 9000, "", SplitOff, "", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -156,17 +157,17 @@ func TestBuildConfigDNSHijackAlwaysAny53(t *testing.T) {
 
 func TestBuildConfigIncludePackages(t *testing.T) {
 	out, err := buildConfig([]byte("proxies: []\n"), 5, "mixed", 9000, "", SplitInclude,
-		"com.tencent.mm, com.tencent.mobileqq")
+		"com.tencent.mm, com.tencent.mobileqq", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
 	tun := tunOf(t, mustParse(t, out))
 
 	inc, ok := tun["include-package"].([]any)
-	if !ok || len(inc) != 2 {
-		t.Fatalf("include-package 注入错误: %v", tun["include-package"])
+	if !ok {
+		t.Fatalf("include-package 缺失: %v", tun)
 	}
-	if inc[0] != "com.tencent.mm" || inc[1] != "com.tencent.mobileqq" {
+	if len(inc) != 2 || inc[0] != "com.tencent.mm" || inc[1] != "com.tencent.mobileqq" {
 		t.Errorf("包名应去空格后原样注入，实际 %v", inc)
 	}
 	if _, exists := tun["exclude-package"]; exists {
@@ -175,7 +176,7 @@ func TestBuildConfigIncludePackages(t *testing.T) {
 }
 
 func TestBuildConfigExcludePackages(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 5, "mixed", 9000, "", SplitExclude, "com.android.vending")
+	out, err := buildConfig([]byte("proxies: []\n"), 5, "mixed", 9000, "", SplitExclude, "com.android.vending", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -187,7 +188,7 @@ func TestBuildConfigExcludePackages(t *testing.T) {
 }
 
 func TestBuildConfigSplitOffIgnoresPackages(t *testing.T) {
-	out, err := buildConfig([]byte("proxies: []\n"), 5, "mixed", 9000, "", SplitOff, "com.tencent.mm")
+	out, err := buildConfig([]byte("proxies: []\n"), 5, "mixed", 9000, "", SplitOff, "com.tencent.mm", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -200,9 +201,10 @@ func TestBuildConfigSplitOffIgnoresPackages(t *testing.T) {
 	}
 }
 
+// 配置文件里自带的分流名单必须被 UI 的选择覆盖，否则用户改了没效果。
 func TestBuildConfigOverridesConfigPackages(t *testing.T) {
 	raw := []byte("tun:\n  include-package: [old.pkg]\n  exclude-package: [old2.pkg]\n")
-	out, err := buildConfig(raw, 5, "mixed", 9000, "", SplitExclude, "new.pkg")
+	out, err := buildConfig(raw, 5, "mixed", 9000, "", SplitExclude, "new.pkg", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -218,16 +220,55 @@ func TestBuildConfigOverridesConfigPackages(t *testing.T) {
 
 func TestSplitPackages(t *testing.T) {
 	cases := map[string]int{
-		"":                  0,
-		"  ":                0,
-		"a":                 1,
-		"a,b":               2,
-		" a , b ,,":         2,
-		"com.x,com.y,com.z": 3,
+		"":                      0,
+		"  ":                    0,
+		"a":                     1,
+		"a,b":                   2,
+		" a , b ,,":             2,
+		"com.x,com.y,com.z":     3,
 	}
 	for in, want := range cases {
 		if got := len(splitPackages(in)); got != want {
 			t.Errorf("splitPackages(%q) = %d 项，期望 %d", in, got, want)
 		}
+	}
+}
+
+// 用户在界面上选的模式必须压过订阅自带的 mode。
+//
+// 曾经的 bug：订阅一律带 mode: rule，而 buildConfig 只在「配置里没有 mode」
+// 时才写默认值，于是用户点「全局」永远不生效，重连后又被订阅带回 rule。
+func TestBuildConfigModeOverridesSubscription(t *testing.T) {
+	raw := []byte("mode: rule\nproxies: []\n")
+	out, err := buildConfig(raw, 0, "", 0, "", SplitOff, "", "", "global")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	doc := mustParse(t, out)
+	if doc["mode"] != "global" {
+		t.Errorf("显式传入 mode 时应覆盖订阅里的 rule，实际 %v", doc["mode"])
+	}
+}
+
+// 没传 mode 时保持订阅原值，不要擅自改写。
+func TestBuildConfigKeepsSubscriptionModeWhenEmpty(t *testing.T) {
+	raw := []byte("mode: direct\nproxies: []\n")
+	out, err := buildConfig(raw, 0, "", 0, "", SplitOff, "", "", "")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	if doc := mustParse(t, out); doc["mode"] != "direct" {
+		t.Errorf("未指定 mode 时应保留订阅的 direct，实际 %v", doc["mode"])
+	}
+}
+
+// 订阅没写 mode 时兜底 rule。
+func TestBuildConfigDefaultsModeWhenAbsent(t *testing.T) {
+	out, err := buildConfig([]byte("proxies: []\n"), 0, "", 0, "", SplitOff, "", "", "")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	if doc := mustParse(t, out); doc["mode"] != "rule" {
+		t.Errorf("缺省应为 rule，实际 %v", doc["mode"])
 	}
 }
