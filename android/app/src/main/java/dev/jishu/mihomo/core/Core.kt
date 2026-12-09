@@ -1,16 +1,23 @@
 package dev.jishu.mihomo.core
 
 import android.util.Log
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mihomo.Mihomo as Go
 
 /**
  * Go 内核（gomobile 绑定层）的唯一入口。
  *
- * 只有生命周期与配置装载走这里，节点 / 延迟 / 流量 / 日志一律走 RESTful API。
+ * 只有生命周期与配置装载走这里，节点 / 延迟 / 流量 / 日志一律走 RESTful API，
+ * 这样内核升级时 Kotlin 侧几乎不用改。
  */
 object Core {
 
     private const val TAG = "MihomoCore"
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     @Volatile
     private var inited = false
@@ -28,6 +35,18 @@ object Core {
     }
 
     fun version(): String = runCatching { Go.version() }.getOrDefault("mihomo ?")
+
+    /**
+     * 解析配置，返回 (节点数, 分组数)。
+     * 导入订阅后用它给用户即时反馈，避免“导入成功但页面空白”。
+     */
+    fun countProxies(configPath: String): Pair<Int, Int> = runCatching {
+        val raw = Go.countProxies(configPath)
+        val o = json.parseToJsonElement(raw).jsonObject
+        val p = o["proxies"]?.jsonPrimitive?.int ?: 0
+        val g = o["groups"]?.jsonPrimitive?.int ?: 0
+        p to g
+    }.getOrDefault(0 to 0)
 
     /**
      * 装载配置。

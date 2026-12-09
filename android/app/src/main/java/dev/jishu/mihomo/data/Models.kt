@@ -74,7 +74,10 @@ data class UiState(
     val groups: List<ProxyGroup> = emptyList(),
     val currentProxy: String = "",
     val traffic: Traffic = Traffic(),
+    val logs: List<LogLine> = emptyList(),
     val lastError: String? = null,
+    /** 导入/切换订阅后的即时反馈，例如「已导入 42 个节点 · 2 个分组」 */
+    val importHint: String? = null,
     val busy: Boolean = false,
     val startedAt: Long = 0L,
 )
