@@ -4,12 +4,15 @@ import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,13 +24,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -77,6 +80,8 @@ fun SettingsScreen(
     val scheme = MaterialTheme.colorScheme
     var url by rememberSaveable { mutableStateOf("") }
     var advancedOpen by rememberSaveable { mutableStateOf(false) }
+    // 删除订阅不可撤销，订阅链接用户多半没备份，误删就得回去找机场要，所以先弹确认
+    var pendingDelete by remember { mutableStateOf<ProfileMeta?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -144,7 +149,7 @@ fun SettingsScreen(
                             busy = state.busy,
                             onActivate = { vm.activateProfile(profile.id) },
                             onRefresh = { vm.refreshProfile(profile.id) },
-                            onDelete = { vm.deleteProfile(profile.id) },
+                            onDelete = { pendingDelete = profile },
                         )
                     }
 
@@ -155,7 +160,7 @@ fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("自动更新", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "启动时超过 6 小时会重新拉取",
+                                "启动时若超过 6 小时未更新，自动拉取",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = scheme.onSurfaceVariant,
                             )
@@ -181,7 +186,7 @@ fun SettingsScreen(
                         Text("按应用分流", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            splitSummary(vm.splitMode, vm.splitPackages),
+                            splitSummary(state.splitMode, state.splitPackages),
                             style = MaterialTheme.typography.labelSmall,
                             color = scheme.onSurfaceVariant,
                         )
@@ -321,6 +326,25 @@ fun SettingsScreen(
             }
         }
     }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除订阅") },
+            text = { Text("确定删除「${target.name}」？订阅链接不会保留，删了要重新找机场要。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteProfile(target.id)
+                    pendingDelete = null
+                }) {
+                    Text("删除", color = scheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+            },
+        )
+    }
 }
 
 /** MTU 单独抽出来，因为它需要本地输入状态。 */
@@ -431,15 +455,24 @@ private fun UsageBlock(profile: ProfileMeta) {
                 )
             }
             Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(
-                progress = { ratio },
-                modifier = Modifier
+            // 自己画进度条，不用 LinearProgressIndicator：
+            // material3 1.3 起两端会各画一个 stop indicator 圆点，在 6dp 高的圆角条上
+            // 非常突兀，而关掉它要写版本相关的参数名（drawStopIndicator），
+            // 一旦依赖升级就编不过。自绘两层 Box 行为确定、视觉完全可控。
+            Box(
+                Modifier
                     .fillMaxWidth()
                     .height(6.dp)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(3.dp)),
-                color = accent,
-                trackColor = scheme.surfaceVariant,
-            )
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(3.dp))
+                    .background(scheme.surfaceVariant),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(ratio)
+                        .fillMaxHeight()
+                        .background(accent),
+                )
+            }
         }
         if (profile.expireAt > 0L) {
             Spacer(Modifier.height(6.dp))
