@@ -1,19 +1,19 @@
-# build 失败 @ 2026-12-09T06:08:36Z
+# build 失败 @ 2026-12-09T06:15:48Z
 
-- commit: 67187589e962f42e51baa2d4b4d8f188bb482821
-- run: 48240233220
+- commit: d6ee4d619de796aea53468f44bbb8d044a85ea95
+- run: 48241697102
 - go: go version go1.26.11 linux/amd64
 - sdk: /usr/local/lib/android/sdk
 - ndk: /usr/local/lib/android/sdk/ndk/27.3.13750724
 
 ## 步骤轨迹（最后一行 = 卡住的位置）
 ```
-STEP sdk-env 06:05:20
-STEP ndk 06:05:20
-STEP gomobile-install 06:05:20
-STEP go-get-tool 06:05:25
-STEP bind 06:05:26
-STEP unit-test 06:07:23
+STEP sdk-env 06:11:29
+STEP ndk 06:11:29
+STEP gomobile-install 06:11:29
+STEP go-get-tool 06:11:39
+STEP bind 06:11:40
+STEP unit-test 06:14:17
 ```
 
 ## /tmp/sdk-probe.log
@@ -108,24 +108,28 @@ Daemon will be stopped at the end of the build
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
 > Task :app:parseDebugLocalResources
+> Task :app:processDebugMainManifest
+> Task :app:processDebugManifest
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebug
+> Task :app:javaPreCompileDebugUnitTest FROM-CACHE
+> Task :app:processDebugManifestForPackage
+> Task :app:processDebugResources
 
-> Task :app:processDebugMainManifest FAILED
-/home/runner/work/mihomo/mihomo/android/app/src/main/AndroidManifest.xml:44:13-53 Error:
-	Attribute activity#com.journeyapps.barcodescanner.CaptureActivity@theme value=(@style/Theme.Mihomo.Scan) from AndroidManifest.xml:44:13-53
-	is also present at [com.journeyapps:zxing-android-embedded:4.3.0] AndroidManifest.xml:52:13-54 value=(@style/zxing_CaptureTheme).
-	Suggestion: add 'tools:replace="android:theme"' to <activity> element at AndroidManifest.xml:41:9-45:49 to override.
-
-See https://developer.android.com/r/studio-ui/build/manifest-merger for more information about the manifest merger.
-
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1796796448561.json
+> Task :app:compileDebugKotlin FAILED
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:119:13 Argument type mismatch: actual type is 'kotlin.collections.List<dev.jishu.mihomo.ui.TabRow>', but 'kotlin.Int' was expected.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:128:36 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:136:35 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:204:14 Unresolved reference 'clip'.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/ProxiesScreen.kt:234:18 Unresolved reference 'clip'.
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1796796863931.json
 
 FAILURE: Build failed with an exception.
 
 * What went wrong:
-Execution failed for task ':app:processDebugMainManifest'.
-> Manifest merger failed : Attribute activity#com.journeyapps.barcodescanner.CaptureActivity@theme value=(@style/Theme.Mihomo.Scan) from AndroidManifest.xml:44:13-53
-  	is also present at [com.journeyapps:zxing-android-embedded:4.3.0] AndroidManifest.xml:52:13-54 value=(@style/zxing_CaptureTheme).
-  	Suggestion: add 'tools:replace="android:theme"' to <activity> element at AndroidManifest.xml:41:9-45:49 to override.
+Execution failed for task ':app:compileDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+   > Compilation error. See log for more details
 
 * Try:
 > Run with --stacktrace option to get the stack trace.
@@ -133,6 +137,6 @@ Execution failed for task ':app:processDebugMainManifest'.
 > Run with --scan to get full insights.
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 1m 12s
-10 actionable tasks: 10 executed
+BUILD FAILED in 1m 30s
+16 actionable tasks: 15 executed, 1 from cache
 ```
