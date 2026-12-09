@@ -50,6 +50,11 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_SPLIT_PKGS, "") ?: ""
         set(value) = sp.edit().putString(KEY_SPLIT_PKGS, value).apply()
 
+    /** 内核控制端口。避开 9090，防止和 Clash Meta 等客户端冲突。 */
+    var controllerPort: Int
+        get() = sp.getInt(KEY_PORT, 0)
+        set(value) = sp.edit().putInt(KEY_PORT, value).apply()
+
     /** 订阅自动更新开关 */
     var autoUpdate: Boolean
         get() = sp.getBoolean(KEY_AUTO_UPDATE, true)
@@ -68,6 +73,7 @@ class Prefs(context: Context) {
     val secret: String
         get() = sp.getString(KEY_SECRET, null) ?: ensureSecret()
 
+    /** 首次运行时生成 API 密钥并持久化。 */
     fun ensureSecret(): String {
         sp.getString(KEY_SECRET, null)?.let { return it }
         val bytes = ByteArray(16)
@@ -89,6 +95,7 @@ class Prefs(context: Context) {
         private const val KEY_LAST_START = "last_start_at"
         private const val KEY_SPLIT_MODE = "split_mode"
         private const val KEY_SPLIT_PKGS = "split_packages"
+        private const val KEY_PORT = "controller_port"
         private const val KEY_AUTO_UPDATE = "auto_update"
         private const val KEY_LAST_UPDATE = "last_update_at"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
