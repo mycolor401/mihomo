@@ -1,7 +1,9 @@
 package dev.jishu.mihomo.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,9 +32,7 @@ import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.ConnectionItem
 import dev.jishu.mihomo.data.formatBytes
 
-/**
- * 活动连接列表（数据来自核心 /connections，与概览的流量数字同源）。
- */
+/** 活动连接列表（数据来自核心 /connections，与概览的流量数字同源）。 */
 @Composable
 fun ConnectionsScreen(
     coreUp: Boolean,
@@ -40,23 +41,26 @@ fun ConnectionsScreen(
     onCloseAll: () -> Unit,
     onRefresh: () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text("连接", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(
-                        if (coreUp) "当前 ${connections.size} 条活动连接" else "内核未运行",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        item(key = "header") {
+            PageHeader(
+                title = "连接",
+                subtitle = if (coreUp) "${connections.size} 条活动连接" else "内核未运行",
+                modifier = Modifier.padding(vertical = 4.dp),
+            ) {
+                if (connections.isNotEmpty()) {
+                    TextButton(onClick = onCloseAll) {
+                        Text("全部断开", color = scheme.error)
+                    }
                 }
                 TextButton(onClick = onRefresh) {
-                    Text("刷新", color = MaterialTheme.colorScheme.primary)
+                    Text("刷新", color = scheme.primary)
                 }
             }
         }
@@ -64,24 +68,23 @@ fun ConnectionsScreen(
         if (connections.isEmpty()) {
             item {
                 SectionCard {
-                    Text("暂无连接", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "暂无连接",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         if (coreUp) "有应用走代理时这里会实时出现" else "内核还没起来，去配置页看一眼",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = scheme.onSurfaceVariant,
                     )
                 }
             }
-        } else {
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onCloseAll) { Text("全部断开", color = MaterialTheme.colorScheme.error) }
-                }
-            }
-            items(connections, key = { it.id }) { item ->
-                ConnectionRow(item = item, onClose = { onClose(item.id) })
-            }
+        }
+
+        items(connections, key = { it.id }) { item ->
+            ConnectionRow(item = item, onClose = { onClose(item.id) })
         }
     }
 }
