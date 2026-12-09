@@ -226,7 +226,7 @@ jobs:
             -PkeystorePassword="mihomo-ci-pass" \
             -PkeyAlias="mihomo" \
             -PkeyPassword="mihomo-ci-pass" \
-            -PappVersionName="${{ github.event.inputs.version_name || '1.0.0' }}" \
+            -PappVersionName="${{ github.event.inputs.version_name || github.ref_name }}" \
             -PappVersionCode="${{ github.run_number }}" 2>&1 | tee /tmp/gradle.log
           echo "--- 产物清单 ---"
           ls -lh android/app/build/outputs/apk/release/
