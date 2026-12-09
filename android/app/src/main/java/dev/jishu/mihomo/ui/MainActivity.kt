@@ -16,6 +16,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import dev.jishu.mihomo.data.AppViewModel
 import dev.jishu.mihomo.data.Prefs
 import dev.jishu.mihomo.vpn.MihomoVpnService
@@ -36,9 +38,25 @@ class MainActivity : ComponentActivity() {
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* 拒绝也不影响代理 */ }
 
+    private val cameraPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) launchScanner() else vm.showError("没有相机权限，无法扫码")
+        }
+
+    /** ZXing 扫码：识别到内容后直接当订阅地址导入。 */
+    private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val text = result.contents?.trim()
+        if (text.isNullOrEmpty()) return@registerForActivityResult
+        // 二维码里可能直接是分享链接（ss:// 等），也可能是一个订阅 URL
+        if (text.startsWith("http://", true) || text.startsWith("https://", true)) {
+            vm.importSubscription(text)
+        } else {
+            vm.importFromText(text, "扫码导入")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // edge-to-edge 的图标颜色由系统深浅自动决定（SystemBarStyle.auto）
         enableEdgeToEdge()
 
         setContent {
@@ -48,6 +66,7 @@ class MainActivity : ComponentActivity() {
                 MihomoApp(
                     vm = vm,
                     onToggle = ::toggleVpn,
+                    onScan = ::startScan,
                     onDynamicColorChange = { enabled ->
                         dynamicColor = enabled
                         prefs.dynamicColor = enabled
@@ -59,7 +78,29 @@ class MainActivity : ComponentActivity() {
         askNotificationPermission()
     }
 
-    /** 开关的统一入口：开了立即进入“连接中”状态，否则电源球看不出变化。 */
+    /** 扫码入口：先要相机权限。 */
+    private fun startScan() {
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchScanner()
+        } else {
+            cameraPermission.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun launchScanner() {
+        val options = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("对准订阅二维码")
+            setBeepEnabled(false)
+            setOrientationLocked(true)
+            setCaptureActivity(com.journeyapps.barcodescanner.CaptureActivity::class.java)
+        }
+        runCatching { scanLauncher.launch(options) }
+            .onFailure { vm.showError("无法启动扫码：${it.message}") }
+    }
+
     private fun toggleVpn() {
         if (MihomoVpnService.active) {
             vm.beginDisconnecting()

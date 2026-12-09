@@ -4,6 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -53,6 +57,7 @@ private val TABS = listOf(
 fun MihomoApp(
     vm: AppViewModel,
     onToggle: () -> Unit,
+    onScan: () -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -104,6 +109,7 @@ fun MihomoApp(
                         onMode = vm::setMode,
                         onShowLogs = { showLogs = true },
                         onOpenProxies = { tab = 1 },
+                        onDismissHint = vm::dismissHint,
                     )
 
                     1 -> ProxiesScreen(
@@ -129,6 +135,7 @@ fun MihomoApp(
                         profiles = profiles,
                         activeProfileId = activeId,
                         onOpenApps = { showApps = true },
+                        onScan = onScan,
                         onDynamicColorChange = onDynamicColorChange,
                     )
                 }
@@ -150,29 +157,76 @@ fun MihomoApp(
     }
 }
 
-/** 通用小卡片：实心底 + 1dp 描边，浅色靠描边分层，深色靠色阶分层。 */
+/* ---------------- 统一布局基元 ---------------- */
+
+/** 页面主标题：四个 tab 页都走这一个，保证字号/间距一致。 */
+@Composable
+fun PageHeader(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+    }
+}
+
+/** 通用卡片：实心底 + 1dp 描边，浅色靠描边分层，深色靠色阶分层。 */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
-    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surface)
             .border(
                 1.dp,
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                RoundedCornerShape(24.dp),
+                RoundedCornerShape(20.dp),
             )
-            .padding(18.dp),
+            .padding(16.dp),
         content = content,
     )
 }
 
+/** 卡片内的小标题，统一大小写与颜色。 */
 @Composable
-fun StatCell(label: String, value: String, modifier: Modifier = Modifier, accent: Color? = null) {
+fun CardLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+fun StatCell(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    accent: Color? = null,
+) {
     Column(modifier = modifier) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(4.dp))
@@ -197,3 +251,6 @@ fun Dot(color: Color, size: Int = 8) {
 
 @Composable
 fun RowSpacer(width: Int = 8) = Spacer(Modifier.size(width.dp))
+
+/** 页面统一的横向留白，避免每页各写一个数。 */
+val PagePadding = 20.dp
