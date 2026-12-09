@@ -13,10 +13,10 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * 配置仓库：负责订阅下载、配置落盘、生成运行配置。
+ * 配置仓库：负责订阅下载、格式转换、配置落盘、生成运行配置。
  *
- * 生成运行配置的原则：保留订阅原文，不在 Kotlin 侧改写 YAML 结构；
- * controller / tun / dns 段的注入统一由 Go 侧完成（见 mobile/mobile.go）。
+ * 尽量保留订阅原文；只有订阅不是 Clash 格式时（base64 / 分享链接）才做一次转换；
+ * controller / tun / dns 段的注入统一由 Go 侧完成。
  */
 class ConfigStore(private val context: Context) {
 
@@ -51,7 +51,6 @@ class ConfigStore(private val context: Context) {
         return meta
     }
 
-    /** 重新下载已有订阅并覆盖本地文件（自动更新与手动刷新共用）。 */
     fun refreshProfile(id: String): ProfileMeta {
         val meta = profiles().firstOrNull { it.id == id } ?: error("配置不存在")
         if (meta.url.isBlank()) error("该配置不是订阅，无法刷新")
@@ -64,10 +63,6 @@ class ConfigStore(private val context: Context) {
         return updated
     }
 
-    /**
-     * 从 URL 推一个可读名字：去掉查询串，取最后一段；
-     * 拿不到就用时间戳，保证列表里永远有名字可显示。
-     */
     private fun nameFromUrl(url: String): String {
         val seg = url.substringBefore('?').trimEnd('/').substringAfterLast('/')
         if (seg.isNotBlank() && seg.length <= 40) return seg
@@ -75,24 +70,33 @@ class ConfigStore(private val context: Context) {
         return "订阅 $stamp"
     }
 
+    /**
+     * 下载并归一化成 Clash 配置。
+     *
+     * 输入可以是任何订阅地址：Clash YAML、base64 订阅、分享链接列表。
+     */
     private fun download(url: String): String {
         val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
         val body = http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("订阅下载失败：HTTP ${resp.code}")
             resp.body?.string() ?: error("订阅内容为空")
         }
-        // 不是 Clash 配置就别往下走，否则用户看到的是“导入成功但没节点”
-        if (!looksLikeClash(body)) {
-            error("订阅内容不是 Clash 配置（缺 proxies/rules 等字段），可能是 base64 或其它客户端格式")
+
+        // 不是 Clash 就尝试转换
+        val config = SubscriptionConverter.toClash(body) ?: body
+        if (!looksLikeClash(config)) {
+            error(
+                "订阅内容认不出来：既不是 Clash 配置，也没解析出可用节点。\n" +
+                    "支持：Clash YAML、base64 订阅、ss/vmess/trojan/vless/hysteria2 链接",
+            )
         }
-        return body
+        return config
     }
 
     private fun looksLikeClash(text: String): Boolean {
-        val head = text.take(6000)
+        val head = text.take(8000)
         return head.contains("proxies:") || head.contains("proxy-groups:") ||
-            head.contains("proxy-providers:") || head.contains("rules:") ||
-            head.contains("mixed-port:")
+            head.contains("proxy-providers:") || head.contains("mixed-port:")
     }
 
     fun importFromText(text: String, name: String): ProfileMeta {
@@ -115,7 +119,6 @@ class ConfigStore(private val context: Context) {
         saveProfiles(profiles().filterNot { it.id == id })
     }
 
-    /** 把某个配置复制为运行配置。 */
     fun activate(id: String): File {
         val src = File(profileDir, "$id.yaml")
         require(src.exists()) { "配置不存在" }
@@ -123,7 +126,6 @@ class ConfigStore(private val context: Context) {
         return runtimeFile
     }
 
-    /** 启动前确保有可用的运行配置。 */
     fun ensureRuntimeConfig(): File {
         if (!runtimeFile.exists() || runtimeFile.length() == 0L) {
             runtimeFile.writeText(DEFAULT_CONFIG)
@@ -134,12 +136,10 @@ class ConfigStore(private val context: Context) {
     fun validate(path: String): String? = Core.testConfig(path)
 
     companion object {
-        private const val USER_AGENT = "mihomo-android/1.0 (clash-meta)"
+        private const val USER_AGENT = "mihomo-android/1.2 (clash-meta)"
 
-        /** 首次启动的兜底配置：只有直连与拒绝，用来验证链路是否正常。 */
         val DEFAULT_CONFIG = """
-            # Mihomo Android 默认配置
-            # 导入机场订阅后可在「订阅」里替换
+            # 穿云 · 默认配置
             mixed-port: 7890
             allow-lan: false
             mode: rule
