@@ -312,12 +312,12 @@ private fun NodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp)
+            // 不再额外缩进：节点卡与分组卡等宽对齐，层级靠左侧指示槽体现
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
             .border(if (selected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(end = 12.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = 4.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 槽位常驻，保证对齐
