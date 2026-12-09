@@ -214,34 +214,41 @@ jobs:
 
       - name: Prepare signing config
         id: signing
+        # 密钥与密码一律从 Actions Secrets 读，绝不写进仓库。
+        #
+        # 之前这里有两个严重错误，导致签名私钥在公开仓库里裸奔：
+        #   1. 密码明文硬编码在 workflow 里（公开仓库，等于没有密码）
+        #   2. 兜底读仓库里的密钥库文件，于是私钥本身也公开了
+        # 任何人都能下载私钥 + 读到密码，签出与官方同源的 APK。
+        # 现在缺 Secret 直接失败，也不再「自动生成临时密钥」——
+        # 临时密钥签出来的包会让用户下次无法覆盖升级，比构建失败更糟。
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           echo "STEP keystore $(date -u +%T)" >> $STEPLOG
           set -e
-          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/ci-release.jks
-            echo "source=secret" >> "$GITHUB_OUTPUT"
-          elif [ -f .github/ci-release.jks.b64 ]; then
-            base64 -d .github/ci-release.jks.b64 > android/ci-release.jks
-            echo "source=repo" >> "$GITHUB_OUTPUT"
-          else
-            keytool -genkeypair -v \
-              -keystore android/ci-release.jks \
-              -storepass mihomo-ci-pass -keypass mihomo-ci-pass \
-              -alias mihomo -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Mihomo Android CI, OU=Mobile, O=Mihomo, L=CN, S=CN, C=CN"
-            echo "source=generated" >> "$GITHUB_OUTPUT"
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "缺少签名 Secrets：ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS"
+            exit 1
           fi
-          keytool -list -keystore android/ci-release.jks -storepass mihomo-ci-pass | head -6
+          printf '%s' "$KS_B64" | base64 -d > android/ci-release.jks
+          echo "source=secret" >> "$GITHUB_OUTPUT"
+          keytool -list -keystore android/ci-release.jks -storepass "$KS_PASS" | head -6
 
       - name: Build release APK (universal=false)
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           echo "STEP assemble $(date -u +%T)" >> $STEPLOG
           set -o pipefail
           gradle -p android --no-daemon assembleRelease \
             -PkeystorePath="$(pwd)/android/ci-release.jks" \
-            -PkeystorePassword="mihomo-ci-pass" \
-            -PkeyAlias="mihomo" \
-            -PkeyPassword="mihomo-ci-pass" \
+            -PkeystorePassword="$KS_PASS" \
+            -PkeyAlias="$KEY_ALIAS" \
+            -PkeyPassword="$KS_PASS" \
             -PappVersionName="${{ github.event.inputs.version_name || github.ref_name }}" \
             -PappVersionCode="${{ github.run_number }}" 2>&1 | tee /tmp/gradle.log
           echo "--- 产物清单 ---"
