@@ -504,6 +504,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (MihomoVpnService.active) restart()
     }
 
+    /* ---------- 一键自动配置 ---------- */
+
+    /**
+     * 一键把参数调到推荐值。
+     *
+     * 默认值是根据常见机型和机场订阅踩过的坑定的：
+     *  - TUN 栈 mixed：gvisor 兼容性最好，system 在部分厂商内核上会崩
+     *  - MTU 9000：减少分片开销，sing-tun 内部会自己处理
+     *  - 日志 info：debug 会拖慢轮询
+     *  - 分流保持用户当前选择（不动他勾好的应用），只在未设置时给 off
+     */
+    fun applyAutoConfig() {
+        prefs.tunStack = "mixed"
+        prefs.mtu = 9000
+        prefs.logLevel = 3
+        prefs.logLevelApi = "info"
+        Core.setLogLevel(3)
+
+        if (prefs.splitMode !in listOf("include", "exclude")) {
+            prefs.splitMode = "off"
+        }
+        _state.update {
+            it.copy(
+                importHint = "已应用推荐配置：Mixed 栈 · MTU 9000 · 日志信息级" +
+                    if (prefs.splitMode != "off") " · 保留当前分流设置" else "",
+            )
+        }
+
+        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+    }
+
     /* ---------- 开关 ---------- */
 
     /**
