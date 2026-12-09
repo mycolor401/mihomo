@@ -32,16 +32,16 @@ android {
     }
 
     /**
-     * 体积优化的主要手段：
-     *  1. 按 ABI 拆包 —— 单包只带一个架构的 Go 核心（每个 .so 约 25MB，双架构打在一起就是 50MB+）
-     *  2. so 压缩存放 —— Go 的 .so 压缩率很高，APK 体积能再降一大截，代价是装完占一份解压空间
-     *  3. R8 + 资源收缩（已有）
+     * 只出 arm64-v8a。
+     *
+     * 单个架构的 Go 核心 .so 约 25MB，双架构打一起就是 50MB+，而 32 位设备已极少。
+     * 因此不再拆 armeabi-v7a，APK 只有一份。
      */
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a")
+            include("arm64-v8a")
             isUniversalApk = false
         }
     }
