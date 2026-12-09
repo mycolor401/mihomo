@@ -205,19 +205,7 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 		}
 		doc["tun"] = tun
 
-		if _, ok := doc["dns"]; !ok {
-			doc["dns"] = map[string]any{
-				"enable":        true,
-				"ipv6":          false,
-				"enhanced-mode": "fake-ip",
-				"fake-ip-range": "198.18.0.1/16",
-				"fake-ip-filter": []string{
-					"*.lan", "*.local", "*.localdomain", "*.localhost",
-					"localhost.ptlogin2.qq.com", "dns.msftncsi.com",
-				},
-				"nameserver": []string{"223.5.5.5", "119.29.29.29", "8.8.8.8"},
-			}
-		}
+		doc["dns"] = sanitizeDNS(doc["dns"])
 	} else {
 		doc["tun"] = map[string]any{"enable": false}
 	}
@@ -240,6 +228,48 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 // 我们的 APK 不打包这些数据（geoip 16MB + geosite 4MB + mmdb 8MB），
 // 所以缺文件时就把这类规则跳过，保留其余规则不动；如果全被剥光了，
 // 补一条 MATCH 指向默认分组，保证流量仍然能走代理。
+// sanitizeDNS 保证 DNS 配置自包含。
+//
+// 机场订阅常用这种写法：
+//
+//	fallback: [1.1.1.1, 8.8.8.8]
+//	fallback-filter: { geoip: true, geosite: [gfw] }
+//
+// 它依赖 Country.mmdb 与 GeoSite.dat。我们不带这些数据、也会剥掉 geo 规则，
+// 于是 fallback-filter 判不了、fallback 里的境外 DNS 直连又被墙 —— 结果是
+// 被代理应用的 DNS 全部超时，表现为「勾选的应用连不上，其他应用正常」。
+//
+// 缺 geo 数据时改用一套不依赖任何外部数据的配置：fake-ip + 国内公共 DNS。
+func sanitizeDNS(existing any) map[string]any {
+	base := map[string]any{
+		"enable":        true,
+		"ipv6":          false,
+		"enhanced-mode": "fake-ip",
+		"fake-ip-range": "198.18.0.1/16",
+		"fake-ip-filter": []string{
+			"*.lan", "*.local", "*.localdomain", "*.localhost",
+			"localhost.ptlogin2.qq.com", "dns.msftncsi.com",
+			"*.msftconnecttest.com", "time.*.com", "ntp.*.com",
+		},
+		"default-nameserver": []string{"223.5.5.5", "119.29.29.29"},
+		"nameserver":         []string{"223.5.5.5", "119.29.29.29", "114.114.114.114"},
+		// 订阅里的 fallback / fallback-filter 直接丢弃：没有 geo 数据它们只会导致解析失败
+		"respect-rules": false,
+		"use-hosts":     true,
+	}
+
+	haveGeo := fileExists(C.Path.MMDB()) || fileExists(C.Path.GeoIP())
+	if haveGeo {
+		// geo 数据在，就尊重用户配置
+		if m, ok := existing.(map[string]any); ok && len(m) > 0 {
+			if _, ok := m["enable"]; ok {
+				return m
+			}
+		}
+	}
+	return base
+}
+
 func stripGeoRules(doc map[string]any) {
 	rules, ok := doc["rules"].([]any)
 	if !ok || len(rules) == 0 {
