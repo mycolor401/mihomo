@@ -246,6 +246,11 @@ class MihomoVpnService : VpnService() {
         var lastError: String? = null
             private set
 
+        /** 清掉上一次的启动错误，供重试使用。 */
+        fun clearError() {
+            lastError = null
+        }
+
         /** 当前控制端口，UI 用它构造 ClashApi。 */
         @Volatile
         var controllerPort: Int = 0
