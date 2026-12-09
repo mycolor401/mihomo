@@ -42,7 +42,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            // 动态取色的开关状态需要能即时驱动重组，所以放在 Compose 侧持有
             var dynamicColor by remember { mutableStateOf(prefs.dynamicColor) }
 
             MihomoTheme(dynamicColor = dynamicColor) {
@@ -60,11 +59,14 @@ class MainActivity : ComponentActivity() {
         askNotificationPermission()
     }
 
+    /** 开关的统一入口：开了立即进入“连接中”状态，否则电源球看不出变化。 */
     private fun toggleVpn() {
         if (MihomoVpnService.active) {
+            vm.beginDisconnecting()
             MihomoVpnService.stop(this)
             return
         }
+        vm.beginConnecting()
         val prepare: Intent? = VpnService.prepare(this)
         if (prepare != null) {
             vpnPermission.launch(prepare)

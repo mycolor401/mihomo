@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  图标意象：云层中的一道裂隙（“云隙”），光从缝里透出来。
-  外层圆环 = 云层，中间斜裂 + 高光 = 穿透的通道。
+  图标意象：云层 + 一束穿透而上的光柱（“穿云”）。
+  底部两团叠加的云，中间一支向上的箭头冲出去。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
@@ -9,20 +9,23 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- 云层：青蓝圆环 -->
+    <!-- 云层：外层深青 -->
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#4DD0E1"
-        android:strokeWidth="7"
-        android:pathData="M54,28 A26,26 0 1,1 53.9,28 Z" />
+        android:fillColor="#164E63"
+        android:pathData="M24,72 a12,12 0 0,1 12,-12 a15,15 0 0,1 29,-3 a11,11 0 0,1 10,15 z" />
+    <!-- 云层：内层亮青（半透明） -->
+    <path
+        android:fillColor="#22D3EE"
+        android:fillAlpha="0.55"
+        android:pathData="M26,72 a11,11 0 0,1 11,-11 a14,14 0 0,1 27,-3 a10,10 0 0,1 9,14 z" />
 
-    <!-- 裂隙：紫色闪电，从上贯穿到下 -->
+    <!-- 穿透的光柱 -->
     <path
-        android:fillColor="#7C4DFF"
-        android:pathData="M57,26 L44,56 L53,56 L47,82 L67,48 L57,48 Z" />
+        android:fillColor="#67E8F9"
+        android:pathData="M50,54 L58,54 L58,34 L50,34 Z" />
 
-    <!-- 缝隙透出的高光 -->
+    <!-- 向上的箭头，冲出云层 -->
     <path
-        android:fillColor="#B388FF"
-        android:pathData="M58,30 L50,50 L56,50 L52,68 L62,46 L56,46 Z" />
+        android:fillColor="#E0F2FE"
+        android:pathData="M54,18 L66,36 L58,36 L58,56 L50,56 L50,36 L42,36 Z" />
 </vector>

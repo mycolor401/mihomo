@@ -65,8 +65,9 @@ data class ConnectionItem(
 
 data class UiState(
     val running: Boolean = false,
-    /** 内核是否已装载（与 VPN 是否连接无关） */
     val coreUp: Boolean = false,
+    /** 正在建立/断开 VPN —— 点击后立刻置位，避免“点了没反应”的观感 */
+    val connecting: Boolean = false,
     val ready: Boolean = false,
     val mode: String = "rule",
     val coreVersion: String = "",
