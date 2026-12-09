@@ -136,21 +136,32 @@ class MihomoVpnService : VpnService() {
      * 而 Core.load 不感知这些错误 —— 在这里兜住，把真实失败暴露给 UI。
      */
     private fun waitTunUpOrThrow() {
-        // 观测手段本身要先可用，否则「看不到 tun0」可能是 SELinux 屏蔽而不是真失败，
-        // 那就会把正常连接误判成错误 —— 比原来不校验更糟。
-        // 判据：能枚举到至少一个常规网络接口，说明这个视图是可信的。
-        val enumerate = runCatching {
-            java.net.NetworkInterface.getNetworkInterfaces().list().map { it.name }
-        }.getOrNull() ?: return // 枚举都失败：不观测，直接放行，维持原行为
-        if (enumerate.none { it == "wlan0" || it.startsWith("rmnet") || it.startsWith("vnet") || it == "tun0" }) {
-            return
-        }
+        // 观测手段本身要先可用：某些 ROM 的 untrusted_app 域枚举不到接口，
+        // 那种情况下「看不到 tun0」不代表失败，硬报错反而把正常连接卡死。
+        if (!interfaceEnumerationWorks()) return
 
         repeat(32) { // 最多 ~8s：实测内核建 TUN 需要 0~3s
-            if (java.net.NetworkInterface.getByName("tun0") != null) return
+            val up = runCatching { java.net.NetworkInterface.getByName("tun0") }.getOrNull()
+            if (up != null) return
             Thread.sleep(250)
         }
         error("TUN 启动失败：内核没有建出 tun0。常见原因见日志面板的 Start TUN listening error")
+    }
+
+    /** 能否正常枚举本机接口：列出一个非 lo 的接口才说明这个视图可信。 */
+    private fun interfaceEnumerationWorks(): Boolean {
+        return try {
+            val e = java.net.NetworkInterface.getNetworkInterfaces() ?: return false
+            var ok = false
+            while (e.hasMoreElements() && !ok) {
+                val ni = e.nextElement() ?: continue
+                val name = ni.name ?: continue
+                if (name != "lo") ok = true
+            }
+            ok
+        } catch (t: Throwable) {
+            false
+        }
     }
 
     /**
