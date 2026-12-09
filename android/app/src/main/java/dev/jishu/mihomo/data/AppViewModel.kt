@@ -86,13 +86,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { pollLoop() }
         viewModelScope.launch { logLoop() }
         viewModelScope.launch { autoUpdateIfNeeded() }
+        // 内核启动超时守护：避免界面永远停在「内核启动中」
+        viewModelScope.launch { bootWatchdog() }
+    }
+
+    /** 若 CORE_BOOT_TIMEOUT 后内核仍未就绪，给出明确错误而不是一直转。 */
+    private suspend fun bootWatchdog() {
+        delay(CORE_BOOT_TIMEOUT)
+        val s = _state.value
+        if (!s.coreUp && !MihomoVpnService.active) {
+            _state.update {
+                it.copy(
+                    coreError = it.coreError ?: "内核启动超时：可能是配置文件损坏或权限异常",
+                )
+            }
+        }
+    }
+
+    /** 手动重试启动内核（界面上「重试」按钮调用）。 */
+    fun retryBootCore() {
+        _state.update { it.copy(coreError = null, coreUp = false) }
+        viewModelScope.launch {
+            preloadCore()
+            // 重新装载后立刻探一次，让 UI 马上有反应
+            delay(300)
+            refresh(forceProxies = true)
+        }
     }
 
     /* ---------- 内核装载 ---------- */
 
     private suspend fun preloadCore() = withContext(Dispatchers.IO) {
         if (MihomoVpnService.active || Core.loaded) return@withContext
-        runCatching {
+        try {
             val port = pickPort()
             val config = store.ensureRuntimeConfig()
             Core.init(MihomoVpnService.homeDirOf(getApplication()))
@@ -102,12 +128,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 prefs.splitMode, prefs.splitPackages,
                 "127.0.0.1:$port",
             )
+            _state.update { it.copy(coreError = null) }
+        } catch (t: Throwable) {
+            // 以前这里用 runCatching 静默吞掉，界面上就永远停在「内核启动中」
+            val reason = t.message ?: t.javaClass.simpleName
+            _state.update { it.copy(coreError = "内核启动失败：$reason") }
         }
     }
 
     private suspend fun reloadWithoutTun() = withContext(Dispatchers.IO) {
         if (MihomoVpnService.active) return@withContext
-        runCatching {
+        try {
             val port = pickPort()
             val config = store.ensureRuntimeConfig()
             Core.init(MihomoVpnService.homeDirOf(getApplication()))
@@ -117,7 +148,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 prefs.splitMode, prefs.splitPackages,
                 "127.0.0.1:$port",
             )
-        }.onFailure { t -> _state.update { s -> s.copy(lastError = t.message) } }
+            _state.update { it.copy(coreError = null) }
+        } catch (t: Throwable) {
+            val reason = t.message ?: t.javaClass.simpleName
+            _state.update { it.copy(coreError = "内核重载失败：$reason") }
+        }
     }
 
     /** 挑端口并落库，保证 UI 和内核用同一个。 */
@@ -152,20 +187,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         if (!coreUp) {
             _state.update { prev ->
-                if (!prev.running && !prev.coreUp && prev.lastError == err &&
-                    prev.groups.isEmpty() && !prev.connecting
-                ) {
-                    prev
-                } else {
-                    prev.copy(
-                        running = vpnUp,
-                        coreUp = false,
-                        ready = true,
-                        lastError = err ?: if (vpnUp) "内核控制接口无响应" else null,
-                        // 连接中但内核没起来 → 不要一直挂着"连接中"
-                        connecting = false,
-                    )
-                }
+                prev.copy(
+                    running = vpnUp,
+                    coreUp = false,
+                    ready = true,
+                    // coreError 由装载流程负责写/清，轮询不动它，否则错误一闪就没了
+                    lastError = err ?: prev.lastError,
+                    connecting = false,
+                )
             }
             if (_connections.value.isNotEmpty()) _connections.value = emptyList()
             return@withContext
@@ -526,6 +555,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val MAX_LOGS = 200
         private const val TEST_CONCURRENCY = 8
         private const val CONNECT_TIMEOUT = 15_000L
+        private const val CORE_BOOT_TIMEOUT = 20_000L
         private const val TEST_URL = "http://www.gstatic.com/generate_204"
         private const val AUTO_UPDATE_INTERVAL = 6 * 60 * 60 * 1000L
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")
