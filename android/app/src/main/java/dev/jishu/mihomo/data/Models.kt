@@ -11,6 +11,12 @@ data class ProfileMeta(
     val url: String = "",
     val updatedAt: Long = 0L,
     val sizeBytes: Long = 0L,
+    /** 订阅流量配额（字节），0 表示机场没提供 */
+    val trafficTotal: Long = 0L,
+    /** 已用流量（字节） */
+    val trafficUsed: Long = 0L,
+    /** 到期时间（毫秒时间戳），0 表示不限时或未提供 */
+    val expireAt: Long = 0L,
 )
 
 @Serializable
@@ -66,7 +72,7 @@ data class ConnectionItem(
 data class UiState(
     val running: Boolean = false,
     val coreUp: Boolean = false,
-    /** 正在建立/断开 VPN —— 点击后立刻置位，避免“点了没反应”的观感 */
+    /** 正在建立/断开 VPN —— 点击后立刻置位，避免"点了没反应"的观感 */
     val connecting: Boolean = false,
     val ready: Boolean = false,
     val mode: String = "rule",
