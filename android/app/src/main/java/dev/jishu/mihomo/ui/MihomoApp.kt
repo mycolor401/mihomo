@@ -2,11 +2,11 @@ package dev.jishu.mihomo.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -110,6 +110,7 @@ fun MihomoApp(
                         onShowLogs = { showLogs = true },
                         onOpenProxies = { tab = 1 },
                         onDismissHint = vm::dismissHint,
+                        onRetryBoot = vm::retryBootCore,
                     )
 
                     1 -> ProxiesScreen(
@@ -142,7 +143,6 @@ fun MihomoApp(
             }
         }
 
-        // 按应用分流是整屏操作页，盖在主体之上而不是塞进底部 tab
         if (showApps) {
             AppsScreen(vm = vm, onBack = { showApps = false })
         }
@@ -165,7 +165,7 @@ fun PageHeader(
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
-    actions: @Composable RowScope.() -> Unit = {},
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
