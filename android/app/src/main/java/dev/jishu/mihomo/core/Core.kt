@@ -38,7 +38,7 @@ object Core {
 
     /**
      * 解析配置，返回 (节点数, 分组数)。
-     * 导入订阅后用它给用户即时反馈，避免“导入成功但页面空白”。
+     * 导入订阅后用它给用户即时反馈，避免"导入成功但页面空白"。
      */
     fun countProxies(configPath: String): Pair<Int, Int> = runCatching {
         val raw = Go.countProxies(configPath)
@@ -52,6 +52,8 @@ object Core {
      * 装载配置。
      * tunFd <= 0 时内核照常启动（REST API、规则、DNS 都在），只是不接管流量 ——
      * 这样没连 VPN 也能看节点、测速。
+     *
+     * controller 由调用方用 PortPicker 挑好传入，避免和别的客户端抢 9090。
      */
     fun load(
         configPath: String,
@@ -61,8 +63,9 @@ object Core {
         secret: String,
         splitMode: String,
         packages: String,
+        controller: String,
     ) {
-        Go.load(configPath, tunFd, stack, mtu, secret, splitMode, packages)
+        Go.load(configPath, tunFd, stack, mtu, secret, splitMode, packages, controller)
         loaded = true
     }
 
