@@ -24,8 +24,8 @@ import kotlinx.coroutines.withContext
 /**
  * 唯一的状态持有者：轮询核心 API、订阅核心日志流、执行用户动作。
  *
- * 内核是“常驻”的：App 一启动就以无 TUN 模式装载配置，所以没连 VPN 也能看节点、测速；
- * 点连接时再用真实 fd 重载成 TUN 模式，断开时降级回无 TUN。
+ * 内核常驻：App 一启动就以无 TUN 模式装载配置，没连 VPN 也能看节点、测速；
+ * 点连接时再用真实 fd 重载成 TUN，断开时降级回无 TUN。
  */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -68,7 +68,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /* ---------- 内核装载 ---------- */
 
-    /** 启动即装载内核（无 TUN）：代理页/连接页立刻有数据，不必先连 VPN。 */
     private suspend fun preloadCore() = withContext(Dispatchers.IO) {
         if (MihomoVpnService.active || Core.loaded) return@withContext
         runCatching {
@@ -147,7 +146,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val next = _state.value.copy(
             running = vpnUp,
             coreUp = true,
-            // 连上了或有错误了，就结束“连接中”
             connecting = if (vpnUp || err != null) false else _state.value.connecting,
             ready = true,
             mode = mode,
@@ -207,7 +205,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 全量测速：所有组里的真实节点去重后分批并发测一遍。 */
+    /** 全量测速：所有组里的真实节点去重后分批并发测。 */
     fun testAll() {
         viewModelScope.launch(Dispatchers.IO) {
             val nodes = _state.value.groups
@@ -306,17 +304,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { activateInternal(id) }
     }
 
+    /**
+     * 应用某个配置。校验通过后重载内核，并把「解析出多少节点 / 多少分组」
+     * 反馈到界面上 —— 否则用户只能看到一个空白的代理页，不知道是导入成功还是失败。
+     */
     private suspend fun activateInternal(id: String) {
-        val err = runCatching { store.validate(store.activate(id).absolutePath) }.getOrElse { it.message }
+        val file = runCatching { store.activate(id) }.getOrElse {
+            _state.update { s -> s.copy(lastError = "配置读取失败：${it.message}") }
+            return
+        }
+
+        val err = runCatching { store.validate(file.absolutePath) }.getOrElse { it.message }
         if (err != null) {
             _state.update { it.copy(lastError = "配置无效：$err") }
             return
         }
+
+        val (nodeCount, groupCount) = Core.countProxies(file.absolutePath)
         prefs.activeProfileId = id
         _activeProfileId.value = id
 
         if (MihomoVpnService.active) restart() else reloadWithoutTun()
         refresh(forceProxies = true)
+
+        _state.update { s ->
+            s.copy(
+                lastError = if (nodeCount == 0) {
+                    "这份配置里没有可用的节点（proxies 为空），检查订阅内容"
+                } else {
+                    null
+                },
+                importHint = "已导入 $nodeCount 个节点 · $groupCount 个分组",
+            )
+        }
     }
 
     fun deleteProfile(id: String) {
@@ -385,9 +405,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (MihomoVpnService.active) restart()
     }
 
-    /* ---------- 开关中间态 ---------- */
+    /* ---------- 开关中间态与错误 ---------- */
 
-    /** 点击电源球时立刻调用：进入“连接中”，清掉旧错误。 */
     fun beginConnecting() {
         _state.update { it.copy(connecting = true, lastError = null) }
     }
@@ -400,7 +419,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(lastError = "VPN 授权被拒绝，无法建立 TUN", connecting = false) }
     }
 
+    /** 外部（扫码头、权限被拒等）报错的统一入口。 */
+    fun showError(message: String) {
+        _state.update { it.copy(lastError = message, connecting = false) }
+    }
+
     fun dismissError() = _state.update { it.copy(lastError = null) }
+
+    fun dismissHint() = _state.update { it.copy(importHint = null) }
 
     companion object {
         private const val POLL_INTERVAL = 2000L
