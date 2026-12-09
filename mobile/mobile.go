@@ -15,6 +15,7 @@ import (
 
 	"github.com/metacubex/mihomo/common/yaml"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/log"
 )
@@ -115,7 +116,12 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 		return err
 	}
 
-	executor.ApplyConfig(cfg, true)
+	// 必须用 hub.ApplyConfig，不能用 executor.ApplyConfig。
+	//
+	// hub.ApplyConfig 内部会先调 route.ReCreateServer 启动 External Controller，
+	// 再调 executor.ApplyConfig 装载内核。直接用后者的话，mixed-port 等监听器会起来，
+	// 但控制 API 永远不会监听 —— UI 用它判断内核是否就绪，于是必然超时。
+	hub.ApplyConfig(cfg)
 	started = true
 	log.Infoln("[APP] mihomo loaded: tunFd=%d stack=%s mtu=%d split=%s(%d pkgs) controller=%s",
 		tunFd, stack, mtu, splitMode, len(splitPackages(packages)), controller)
