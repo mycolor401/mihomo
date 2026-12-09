@@ -136,7 +136,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 这里改成只看 VPN 是否在跑，其余交给调用方决定是否重载。
      */
     private suspend fun preloadCore(force: Boolean = false) = withContext(Dispatchers.IO) {
-        if (MihomoVpnService.active) return@withContext
+        // active 或正在建网时都不能写配置：
+        // 建网期间写入「无 TUN」配置会把刚生效的隧道覆盖掉，
+        // 表现为 TUN 接口还在但 tun0 收发恒为 0、所有应用上不了网。
+        if (MihomoVpnService.active || MihomoVpnService.starting) return@withContext
         if (!force && Core.loaded && coreApiAlive()) return@withContext
         try {
             val port = pickPort()
@@ -160,7 +163,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun coreApiAlive(): Boolean = api().call("/configs").obj() != null
 
     private suspend fun reloadWithoutTun() = withContext(Dispatchers.IO) {
-        if (MihomoVpnService.active) return@withContext
+        // 同上：建网过程中绝不写入无 TUN 配置
+        if (MihomoVpnService.active || MihomoVpnService.starting) return@withContext
         try {
             // 先停掉：否则旧实例还占着上一个端口，重载会叠加监听
             runCatching { Core.stop() }
