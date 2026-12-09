@@ -237,14 +237,13 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 			"auto-detect-interface":    false,
 			"strict-route":             false,
 			"endpoint-independent-nat": true,
-			// 必须显式指定，且不能落在 fake-ip 段（198.18.0.0/16）内。
-			//
-			// 不指定时 mihomo 会按 fake-ip-range 推导出 198.18.0.1/30，
-			// 于是 DNS 返回的 fake-ip（如 198.18.0.5）与 TUN 地址同网段，
-			// 系统判定「同子网、直接可达」，在 tun0 上发 ARP 无人应答 ——
-			// 被代理应用的流量卡死，表现为「连上了但全部应用打不开」。
-			// 172.19.0.0/30 与 Kotlin 侧 VpnService.Builder 添加的地址保持一致。
-			"inet4-address": []string{"172.19.0.1/30"},
+			// 注意：inet4-address 在这里其实**不生效** —— 本 fork 的 RawTun 把该字段
+			// 注释掉了（config/config.go），内核 parseTun 一律用 dns.fake-ip-range 的
+			// 首地址派生 TUN 地址 = PrefixFrom(addr, 30)。真正必须对齐的是
+			// sanitizeDNS 写死的 fake-ip-range 与 Kotlin 侧 VpnService.Builder.addAddress。
+			// 两者曾写成 172.19.0.1 vs 198.18.0.1，导致内核
+			// bind "cannot assign requested address"，TUN 静默失败。
+			"inet4-address": []string{"198.18.0.1/30"},
 			"inet6-address": []string{"fdfe:dcba:9876::1/126"},
 		}
 
@@ -319,10 +318,12 @@ func sanitizeDNS(existing any) map[string]any {
 		return base
 	}
 
-	// 保留用户自己的 fake-ip 段（部分机场会自定义）
-	if v, ok := m["fake-ip-range"].(string); ok && v != "" {
-		base["fake-ip-range"] = v
-	}
+	// fake-ip-range 一律固定 198.18.0.1/16，不保留机场自定义值：
+	// 内核（mihomo parseTun）用 dns.fake-ip-range 派生 TUN 的 IPv4 地址
+	// = PrefixFrom(addr, 30)，而 App 侧 VpnService.Builder 的 addAddress 写死
+	// 198.18.0.1/30 —— 机场一旦自定义 fake-ip-range，两边就对不上，
+	// 内核报 bind: cannot assign requested address，TUN 静默失败但 UI 显示已连接。
+	// （上游 RawTun 的 inet4-address 字段被注释掉了，没法从配置指定 TUN 地址。）
 
 	// 强制用 fake-ip：直连解析会被污染，这是「连上但不通」的根源
 	if mode, ok := m["enhanced-mode"].(string); !ok || mode != "fake-ip" {
