@@ -164,14 +164,22 @@ jobs:
           go get -tool golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee /tmp/goget.log
           grep -n "^tool " go.mod || true
 
-      - name: Build core AAR (arm64 + armv7)
+      - name: Build core AAR (arm64)
         run: |
           echo "STEP bind $(date -u +%T)" >> $STEPLOG
           set -o pipefail
           mkdir -p android/local-repo/dev/jishu/mihomocore/1.0.0
+          # -tags cmfa 是关键：不加时 sing-tun 会走 server_android.go，
+          # 它要读 /data/system/packages.xml 构建 uid→包名表，普通 App 无此权限，
+          # 于是 TUN 监听直接失败（core.log 里能看到 permission denied），
+          # tun0 收发恒为 0、所有应用上不了网。
+          # 加上 cmfa 后 features.CMFA=true，改用 server_notandroid.go 的
+          # 空实现 buildAndroidRules，这正是 Clash Meta for Android 的做法。
+          # 代价：内核无法按包名解析进程；我们的分流在 VpnService.Builder 层完成，不受影响。
           gomobile bind \
             -target="$ABIS" \
             -androidapi 21 \
+            -tags cmfa \
             -o android/local-repo/dev/jishu/mihomocore/1.0.0/mihomocore-1.0.0.aar \
             ./mobile 2>&1 | tee /tmp/bind.log
           ls -lh android/local-repo/dev/jishu/mihomocore/1.0.0/
