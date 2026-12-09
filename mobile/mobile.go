@@ -228,46 +228,103 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 // 我们的 APK 不打包这些数据（geoip 16MB + geosite 4MB + mmdb 8MB），
 // 所以缺文件时就把这类规则跳过，保留其余规则不动；如果全被剥光了，
 // 补一条 MATCH 指向默认分组，保证流量仍然能走代理。
-// sanitizeDNS 保证 DNS 配置自包含。
+// sanitizeDNS 保证 DNS 配置可用，避免被污染或解析失败。
 //
-// 机场订阅常用这种写法：
+// 机场订阅常见写法：
 //
 //	fallback: [1.1.1.1, 8.8.8.8]
 //	fallback-filter: { geoip: true, geosite: [gfw] }
+//	respect-rules: true
 //
-// 它依赖 Country.mmdb 与 GeoSite.dat。我们不带这些数据、也会剥掉 geo 规则，
-// 于是 fallback-filter 判不了、fallback 里的境外 DNS 直连又被墙 —— 结果是
-// 被代理应用的 DNS 全部超时，表现为「勾选的应用连不上，其他应用正常」。
+// 问题在于 fallback 里的境外 DNS 是「直连」出去的（日志可见
+// mihomo --> 1.1.1.1:53 using DIRECT），在受限网络里直接超时；
+// 同时 fallback-filter 依赖 GeoSite.dat，缺数据时判不了。
+// 结果是 google 这类域名解析失败或被污染，污染 IP 又命中
+// GEOIP,CN,DIRECT 被踢去直连，于是「看着连上了但打不开网页」。
 //
-// 缺 geo 数据时改用一套不依赖任何外部数据的配置：fake-ip + 国内公共 DNS。
+// 正确处理：用 fake-ip + 纯国内公共 DNS。fake-ip 会立刻返回 198.18.x.x，
+// 真实解析推迟到连接时做，此时按域名规则分流即可，不会被 DNS 污染影响。
 func sanitizeDNS(existing any) map[string]any {
 	base := map[string]any{
-		"enable":        true,
-		"ipv6":          false,
-		"enhanced-mode": "fake-ip",
-		"fake-ip-range": "198.18.0.1/16",
+		"enable":             true,
+		"ipv6":               false,
+		"enhanced-mode":      "fake-ip",
+		"fake-ip-range":      "198.18.0.1/16",
+		"default-nameserver": []string{"223.5.5.5", "119.29.29.29", "114.114.114.114"},
+		"nameserver":         []string{"223.5.5.5", "119.29.29.29", "114.114.114.114"},
+		"use-hosts":          true,
 		"fake-ip-filter": []string{
 			"*.lan", "*.local", "*.localdomain", "*.localhost",
 			"localhost.ptlogin2.qq.com", "dns.msftncsi.com",
 			"*.msftconnecttest.com", "time.*.com", "ntp.*.com",
 		},
-		"default-nameserver": []string{"223.5.5.5", "119.29.29.29"},
-		"nameserver":         []string{"223.5.5.5", "119.29.29.29", "114.114.114.114"},
-		// 订阅里的 fallback / fallback-filter 直接丢弃：没有 geo 数据它们只会导致解析失败
-		"respect-rules": false,
-		"use-hosts":     true,
 	}
 
-	haveGeo := fileExists(C.Path.MMDB()) || fileExists(C.Path.GeoIP())
-	if haveGeo {
-		// geo 数据在，就尊重用户配置
-		if m, ok := existing.(map[string]any); ok && len(m) > 0 {
-			if _, ok := m["enable"]; ok {
-				return m
-			}
+	m, ok := existing.(map[string]any)
+	if !ok || len(m) == 0 {
+		return base
+	}
+
+	// 保留用户自己的 fake-ip 段（部分机场会自定义）
+	if v, ok := m["fake-ip-range"].(string); ok && v != "" {
+		base["fake-ip-range"] = v
+	}
+
+	// 强制用 fake-ip：直连解析会被污染，这是「连上但不通」的根源
+	if mode, ok := m["enhanced-mode"].(string); !ok || mode != "fake-ip" {
+		log.Warnln("[APP] DNS 强制改为 fake-ip（原配置: %v），避免解析被污染", m["enhanced-mode"])
+	}
+
+	// 保留用户自定义的国内 nameserver（如果显式配了）
+	if list, ok := toStringList(m["nameserver"]); ok && len(list) > 0 {
+		// 但剔除纯境外 DNS，它们直连必然超时
+		if domestic := filterDomestic(list); len(domestic) > 0 {
+			base["nameserver"] = domestic
 		}
 	}
+
+	// fallback / fallback-filter / respect-rules 一律丢弃：
+	//   - fallback 的境外 DNS 直连超时
+	//   - fallback-filter 依赖 GeoSite.dat
+	//   - respect-rules 会让 DNS 自身也走规则，加剧失败
+	for _, k := range []string{"fallback", "fallback-filter", "respect-rules", "proxy-server-nameserver"} {
+		if _, exists := m[k]; exists {
+			log.Infoln("[APP] 移除 DNS 配置项 %s（fake-ip 下不需要）", k)
+		}
+	}
+
 	return base
+}
+
+func toStringList(v any) ([]string, bool) {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(arr))
+	for _, e := range arr {
+		if s, ok := e.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out, len(out) > 0
+}
+
+// filterDomestic 只保留可直连的国内公共 DNS。
+func filterDomestic(list []string) []string {
+	domestic := map[string]bool{
+		"223.5.5.5": true, "223.6.6.6": true,
+		"119.29.29.29": true, "182.254.116.116": true,
+		"114.114.114.114": true, "114.114.115.115": true,
+		"180.76.76.76": true, "1.2.4.8": true, "210.2.4.8": true,
+	}
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		if domestic[s] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func stripGeoRules(doc map[string]any) {
