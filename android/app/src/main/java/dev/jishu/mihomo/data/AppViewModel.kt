@@ -25,7 +25,7 @@ import kotlinx.coroutines.withContext
  * 唯一的状态持有者：轮询核心 API、订阅核心日志流、执行用户动作。
  *
  * 内核是“常驻”的：App 一启动就以无 TUN 模式装载配置，所以没连 VPN 也能看节点、测速；
- * 点连接时再用真实 fd 重载成 TUN 模式，断开时降级回无 TUN，而不是把内核关掉。
+ * 点连接时再用真实 fd 重载成 TUN 模式，断开时降级回无 TUN。
  */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -86,7 +86,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 把当前运行配置重载为无 TUN 模式（切订阅后、断开后都会用到）。 */
     private suspend fun reloadWithoutTun() = withContext(Dispatchers.IO) {
         if (MihomoVpnService.active) return@withContext
         runCatching {
@@ -125,7 +124,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!coreUp) {
             _state.update { prev ->
                 if (!prev.running && !prev.coreUp && prev.lastError == err) prev
-                else prev.copy(running = false, coreUp = false, ready = true, lastError = err)
+                else prev.copy(running = false, coreUp = false, ready = true, lastError = err, connecting = false)
             }
             if (_connections.value.isNotEmpty()) _connections.value = emptyList()
             return@withContext
@@ -148,6 +147,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val next = _state.value.copy(
             running = vpnUp,
             coreUp = true,
+            // 连上了或有错误了，就结束“连接中”
+            connecting = if (vpnUp || err != null) false else _state.value.connecting,
             ready = true,
             mode = mode,
             groups = groups,
@@ -314,7 +315,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.activeProfileId = id
         _activeProfileId.value = id
 
-        // 连着呢就重启成 TUN；没连就重载成无 TUN —— 两种情况都立刻能看到新节点
         if (MihomoVpnService.active) restart() else reloadWithoutTun()
         refresh(forceProxies = true)
     }
@@ -385,8 +385,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (MihomoVpnService.active) restart()
     }
 
+    /* ---------- 开关中间态 ---------- */
+
+    /** 点击电源球时立刻调用：进入“连接中”，清掉旧错误。 */
+    fun beginConnecting() {
+        _state.update { it.copy(connecting = true, lastError = null) }
+    }
+
+    fun beginDisconnecting() {
+        _state.update { it.copy(connecting = true) }
+    }
+
     fun onVpnDenied() {
-        _state.update { it.copy(lastError = "VPN 授权被拒绝，无法建立 TUN") }
+        _state.update { it.copy(lastError = "VPN 授权被拒绝，无法建立 TUN", connecting = false) }
     }
 
     fun dismissError() = _state.update { it.copy(lastError = null) }
