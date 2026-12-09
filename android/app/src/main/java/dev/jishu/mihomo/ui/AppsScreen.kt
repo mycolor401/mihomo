@@ -2,6 +2,7 @@ package dev.jishu.mihomo.ui
 
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -53,8 +55,18 @@ import kotlinx.coroutines.withContext
 /** 只带文本信息；图标在行内异步加载，避免一次性解码几百个 Drawable 卡首帧。 */
 private data class AppEntry(val label: String, val pkg: String)
 
+/**
+ * 按应用分流 —— 盖在主体之上的整屏页。
+ *
+ * 两个必须处理的细节：
+ *  1. 接管系统返回键，否则按返回会直接退出 App 而不是回到配置页；
+ *  2. 自己加 statusBarsPadding，整屏覆盖时内容会顶到状态栏上。
+ */
 @Composable
 fun AppsScreen(vm: AppViewModel, onBack: () -> Unit) {
+    // 系统返回键逐级返回：先回配置页，再退 App
+    BackHandler(enabled = true) { onBack() }
+
     val context = LocalContext.current
 
     var mode by remember { mutableStateOf(vm.splitMode) }
@@ -79,9 +91,14 @@ fun AppsScreen(vm: AppViewModel, onBack: () -> Unit) {
     }
     val selectedCount = selected.count { it.value }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding(),
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
@@ -108,7 +125,11 @@ fun AppsScreen(vm: AppViewModel, onBack: () -> Unit) {
         }
 
         SectionCard(Modifier.padding(horizontal = 16.dp)) {
-            Text("分流模式", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "分流模式",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(4.dp))
             listOf(
                 "off" to "全量代理（不分流）",
