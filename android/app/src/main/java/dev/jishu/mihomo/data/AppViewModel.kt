@@ -57,7 +57,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return api
     }
 
-    private val _state = MutableStateFlow(UiState(coreVersion = Core.version(), mode = prefs.mode))
+    private val _state = MutableStateFlow(
+        UiState(
+            coreVersion = Core.version(),
+            mode = prefs.mode,
+            splitMode = prefs.splitMode,
+            splitPackages = prefs.splitPackages,
+        )
+    )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private val _logs = MutableStateFlow<List<LogLine>>(emptyList())
@@ -150,6 +157,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 prefs.tunStack, prefs.mtu, prefs.secret,
                 prefs.splitMode, prefs.splitPackages,
                 "127.0.0.1:$port",
+                prefs.mode,
             )
             _state.update { it.copy(coreError = null) }
         } catch (t: Throwable) {
@@ -176,6 +184,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 prefs.tunStack, prefs.mtu, prefs.secret,
                 prefs.splitMode, prefs.splitPackages,
                 "127.0.0.1:$port",
+                prefs.mode,
             )
             _state.update { it.copy(coreError = null) }
         } catch (t: Throwable) {
@@ -504,7 +513,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applySplit(mode: String, packages: Collection<String>) {
         prefs.splitMode = mode
-        prefs.splitPackages = packages.joinToString(",")
+        val joined = packages.joinToString(",")
+        prefs.splitPackages = joined
+        // 同步进状态流：概览副标题要立刻反映「只代理 N 个应用」，
+        // 否则用户改完分流回到概览，看到的还是旧描述。
+        _state.update { it.copy(splitMode = mode, splitPackages = joined) }
         if (MihomoVpnService.active) restart()
     }
 
