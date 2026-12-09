@@ -19,10 +19,12 @@ import java.util.concurrent.TimeUnit
 /**
  * mihomo 内置 RESTful API 的薄客户端。
  *
- * 所有业务数据都从这里来：/proxies 节点、/configs 模式、/connections 流量、
- * /logs 日志流。这样 UI 与内核之间不依赖 JNI 数据结构，内核单独升级零成本。
+ * 端口由调用方传入（见 PortPicker）—— 不用固定 9090，避免和 Clash Meta 等
+ * 占着默认端口的客户端冲突。
  */
-class ClashApi(private val secret: String) {
+class ClashApi(private val secret: String, port: Int) {
+
+    private val base = "http://127.0.0.1:$port"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(2, TimeUnit.SECONDS)
@@ -33,7 +35,7 @@ class ClashApi(private val secret: String) {
     private val json = JsonHolder.json
 
     private fun request(path: String, method: String = "GET", body: String? = null): Request {
-        val builder = Request.Builder().url(BASE + path)
+        val builder = Request.Builder().url(base + path)
         if (secret.isNotEmpty()) builder.header("Authorization", "Bearer $secret")
         when (method) {
             "GET" -> Unit
@@ -70,7 +72,6 @@ class ClashApi(private val secret: String) {
     }
 
     companion object {
-        const val BASE = "http://127.0.0.1:9090"
         private val JSON_MEDIA = "application/json".toMediaType()
     }
 }
