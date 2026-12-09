@@ -97,6 +97,7 @@ fun HomeScreen(
                 connecting = state.connecting,
                 coreUp = state.coreUp,
                 error = state.lastError ?: state.coreError,
+                mode = state.mode,
                 splitMode = state.splitMode,
                 splitPackages = state.splitPackages,
                 onToggle = onToggle,
@@ -212,6 +213,7 @@ private fun StatusCard(
     connecting: Boolean,
     coreUp: Boolean,
     error: String?,
+    mode: String,
     splitMode: String,
     splitPackages: String,
     onToggle: () -> Unit,
@@ -257,7 +259,7 @@ private fun StatusCard(
                 Text(
                     when {
                         error != null -> error
-                        running -> splitHint(splitMode, splitPackages) ?: "点一下断开"
+                        running -> splitHint(mode, splitMode, splitPackages) ?: "点一下断开"
                         connecting -> "请稍候"
                         else -> "点一下开始代理"
                     },
@@ -398,12 +400,15 @@ private val Transparent = Color.Transparent
  * 会以为又坏了 —— 这正是最容易误判的场景。
  * 返回 null 表示没有额外信息，调用方回落到「点一下断开」。
  */
-private fun splitHint(splitMode: String, splitPackages: String): String? {
+private fun splitHint(mode: String, splitMode: String, splitPackages: String): String? {
+    // 主标题已经是「已接管流量」，这里不再重复，只说补充信息。
     val count = splitPackages.split(',').count { it.isNotBlank() }
     return when {
-        splitMode == "include" && count > 0 -> "已接管流量 · 仅代理 $count 个应用"
-        splitMode == "include" -> "已接管流量 · 尚未选择要代理的应用"
-        splitMode == "exclude" && count > 0 -> "已接管流量 · 已排除 $count 个应用"
+        // 直连模式下所有流量都不走代理，这时候说「代理了 N 个应用」是骗人的
+        mode == "direct" -> "直连模式 · 流量不走代理，谷歌 / TG 打不开"
+        splitMode == "include" && count > 0 -> "仅代理 $count 个应用，其余直连"
+        splitMode == "include" -> "尚未选择要代理的应用，去配置页设置"
+        splitMode == "exclude" && count > 0 -> "已排除 $count 个应用，其余走代理"
         else -> null
     }
 }
