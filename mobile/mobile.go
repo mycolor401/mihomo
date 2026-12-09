@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/metacubex/mihomo/common/yaml"
 	C "github.com/metacubex/mihomo/constant"
@@ -37,7 +38,35 @@ var (
 	mu      sync.Mutex
 	started bool
 	homeDir string
+
+	// 装载代号：每次 Load 递增。用于识别「加载完成时已经被更新的加载取代」，
+	// 避免旧的 shutdown（无 TUN 重载）把新连上的隧道配置覆盖掉。
+	loadGen   uint64
+	appliedGen uint64
 )
+
+// StartLog 把内核日志写到文件，供 App 侧读取。
+//
+// 为什么需要它：mihomo 的 log 包默认写 os.Stdout，在 gomobile 绑定下 stdout
+// 是黑洞，logcat 里一条都看不到 —— 出问题时完全没有观测手段。
+func StartLog(path string) error {
+	mu.Lock()
+	defer mu.Unlock()
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	go func() {
+		sub := log.Subscribe()
+		defer log.UnSubscribe(sub)
+		for msg := range sub {
+			_, _ = f.WriteString(time.Now().Format("15:04:05.000") + " " +
+				msg.LogLevel.String() + " " + msg.Payload + "\n")
+		}
+	}()
+	return nil
+}
 
 // Init 初始化核心工作目录（缓存、geodata、providers 都落在这里）。
 func Init(home string) error {
@@ -101,6 +130,10 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 	mu.Lock()
 	defer mu.Unlock()
 
+	// 本次装载的代号
+	loadGen++
+	gen := loadGen
+
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		return err
@@ -116,15 +149,27 @@ func Load(configPath string, tunFd int32, stack string, mtu int32, secret string
 		return err
 	}
 
+	// 竞态保护：解析期间如果又发起了一次 Load（例如「先 stop 再 start」的
+	// 重启流程），本次装载已经过时，直接放弃。
+	//
+	// 之前没有这个检查，导致 shutdown 里的「无 TUN 重载」可能晚于新连接的
+	// 「带 TUN 装载」执行，把内核配置覆盖成 enable:false —— TUN 接口还在，
+	// 但内核不读 fd，tun0 收发计数恒为 0，所有应用都上不了网。
+	if gen != loadGen {
+		log.Warnln("[APP] 放弃过期的装载 #%d（已有更新的 #%d）", gen, loadGen)
+		return nil
+	}
+
 	// 必须用 hub.ApplyConfig，不能用 executor.ApplyConfig。
 	//
 	// hub.ApplyConfig 内部会先调 route.ReCreateServer 启动 External Controller，
 	// 再调 executor.ApplyConfig 装载内核。直接用后者的话，mixed-port 等监听器会起来，
 	// 但控制 API 永远不会监听 —— UI 用它判断内核是否就绪，于是必然超时。
 	hub.ApplyConfig(cfg)
+	appliedGen = gen
 	started = true
-	log.Infoln("[APP] mihomo loaded: tunFd=%d stack=%s mtu=%d split=%s(%d pkgs) controller=%s",
-		tunFd, stack, mtu, splitMode, len(splitPackages(packages)), controller)
+	log.Infoln("[APP] mihomo loaded #%d: tunFd=%d stack=%s mtu=%d split=%s(%d pkgs) controller=%s",
+		gen, tunFd, stack, mtu, splitMode, len(splitPackages(packages)), controller)
 	return nil
 }
 
