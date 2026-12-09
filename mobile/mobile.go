@@ -192,6 +192,15 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 			"auto-detect-interface":    false,
 			"strict-route":             false,
 			"endpoint-independent-nat": true,
+			// 必须显式指定，且不能落在 fake-ip 段（198.18.0.0/16）内。
+			//
+			// 不指定时 mihomo 会按 fake-ip-range 推导出 198.18.0.1/30，
+			// 于是 DNS 返回的 fake-ip（如 198.18.0.5）与 TUN 地址同网段，
+			// 系统判定「同子网、直接可达」，在 tun0 上发 ARP 无人应答 ——
+			// 被代理应用的流量卡死，表现为「连上了但全部应用打不开」。
+			// 172.19.0.0/30 与 Kotlin 侧 VpnService.Builder 添加的地址保持一致。
+			"inet4-address": []string{"172.19.0.1/30"},
+			"inet6-address": []string{"fdfe:dcba:9876::1/126"},
 		}
 
 		pkgs := splitPackages(packages)
