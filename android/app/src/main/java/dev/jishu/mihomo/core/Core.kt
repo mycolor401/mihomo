@@ -76,11 +76,12 @@ object Core {
         splitMode: String,
         packages: String,
         controller: String,
+        mode: String,
     ) {
         // 只有真正装载成功才置 true。
         // 之前无条件置 true，导致端口没绑上/配置解析失败时也认为内核在跑，
         // 重试入口被 Core.loaded 短路，用户只能重装 App。
-        Go.load(configPath, tunFd, stack, mtu, secret, splitMode, packages, controller)
+        Go.load(configPath, tunFd, stack, mtu, secret, splitMode, packages, controller, mode)
         loaded = true
     }
 
