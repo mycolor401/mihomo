@@ -3,12 +3,13 @@
 // 架构约定：
 //   - TUN 由 Android 侧的 VpnService 建立，App 把 ParcelFileDescriptor 的 fd 交给核心；
 //   - 核心不申请网络、不改系统路由，只在给定的 fd 上收发流量（sing-tun 直接接管）；
-//   - 所有业务数据（节点 / 延迟 / 流量 / 日志 / 模式）走核心内置的 RESTful API，
-//     UI 通过 127.0.0.1:9090 访问，不做 JNI 级数据交互。
+//   - 所有业务数据走核心内置的 RESTful API，UI 通过 127.0.0.1:9090 访问。
 package mihomo
 
 import (
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -23,10 +24,12 @@ const DefaultController = "127.0.0.1:9090"
 
 // 分流的三种形态，与 App 侧选项一致。
 const (
-	SplitOff     = "off"     // 全量代理，不看包名
-	SplitInclude = "include" // 只代理选中的应用
-	SplitExclude = "exclude" // 排除选中的应用，其余走代理
+	SplitOff     = "off"
+	SplitInclude = "include"
+	SplitExclude = "exclude"
 )
+
+const testURL = "http://www.gstatic.com/generate_204"
 
 var (
 	mu      sync.Mutex
@@ -68,15 +71,25 @@ func TestConfig(configPath string) error {
 	return err
 }
 
+// CountProxies 解析配置并返回节点/分组数量的 JSON，用于导入后的即时反馈。
+// gomobile 只支持 (值, error) 形式的返回，所以这里用字符串承载两个数字。
+func CountProxies(configPath string) string {
+	p, g := 0, 0
+	if raw, err := os.ReadFile(configPath); err == nil {
+		var doc map[string]any
+		if err := yaml.Unmarshal(raw, &doc); err == nil {
+			if v, ok := doc["proxies"].([]any); ok {
+				p = len(v)
+			}
+			if v, ok := doc["proxy-groups"].([]any); ok {
+				g = len(v)
+			}
+		}
+	}
+	return `{"proxies":` + strconv.Itoa(p) + `,"groups":` + strconv.Itoa(g) + `}`
+}
+
 // Load 装载配置并启动核心。
-//
-// configPath  App 侧准备好的 base 配置
-// tunFd       VpnService 建立 TUN 后拿到的 fd；<=0 表示不启用 TUN
-// stack       TUN 栈：gvisor / system / mixed
-// mtu         TUN 的 MTU
-// secret      RESTful API 访问密钥
-// splitMode   off / include / exclude
-// packages    参与分流的包名，逗号分隔（gomobile 不支持 slice 参数）
 func Load(configPath string, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -124,11 +137,12 @@ func splitPackages(packages string) []string {
 // buildConfig 把 App 侧的原始配置与运行时参数合成最终配置。
 //
 // 纯函数，不碰文件系统、不启动任何东西 —— 单测直接打这里。
-// 四条不可被用户配置覆盖的约束：
+// 约束：
 //  1. external-controller 必须是回环地址；
 //  2. TUN 接管的是 App 给的 fd，auto-route / auto-detect-interface 必须关；
 //  3. TUN 模式下必须有 DNS，否则 53 被 hijack 后无解析器；
-//  4. 分流名单只能来自 App 的 UI，配置里的同名项一律覆盖。
+//  4. 分流名单只能来自 App 的 UI；
+//  5. 有节点但没分组时必须补默认分组，否则客户端按分组渲染会看到空列表。
 func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
@@ -171,7 +185,6 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 			"endpoint-independent-nat": true,
 		}
 
-		// 按应用分流：两条通道互斥，名单来自 UI
 		pkgs := splitPackages(packages)
 		if len(pkgs) > 0 {
 			switch strings.ToLower(strings.TrimSpace(splitMode)) {
@@ -200,7 +213,124 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 		doc["tun"] = map[string]any{"enable": false}
 	}
 
+	// 关键：把「有节点但没分组」的配置补全，否则客户端看不到任何可选节点
+	ensureGroups(doc)
+
 	return yaml.Marshal(doc)
+}
+
+// ensureGroups 在缺少 proxy-groups 时补一组默认分组。
+//
+// 很多订阅只给 proxies 不给 proxy-groups（或改用 proxy-providers），
+// 客户端按分组渲染就会显示为空。这里按节点列表补两个组：
+//   - 自动选择（url-test）：自动挑最快节点
+//   - 节点选择（select）：手动挑
+// 并确保至少有一条 MATCH 规则指向它，否则流量不会走代理。
+func ensureGroups(doc map[string]any) {
+	if groups, ok := doc["proxy-groups"].([]any); ok && len(groups) > 0 {
+		ensureRules(doc, firstGroupName(groups))
+		return
+	}
+
+	names := proxyNames(doc)
+	providerNames := providerKeys(doc)
+
+	if len(names) == 0 && len(providerNames) == 0 {
+		return // 真的是空配置，不伪造
+	}
+
+	if len(names) > 0 {
+		refs := make([]any, 0, len(names))
+		for _, n := range names {
+			refs = append(refs, n)
+		}
+		selectRefs := make([]any, 0, len(names)+1)
+		selectRefs = append(selectRefs, "自动选择")
+		selectRefs = append(selectRefs, refs...)
+
+		doc["proxy-groups"] = []any{
+			map[string]any{
+				"name":     "自动选择",
+				"type":     "url-test",
+				"url":      testURL,
+				"interval": 300,
+				"proxies":  refs,
+			},
+			map[string]any{
+				"name":    "节点选择",
+				"type":    "select",
+				"proxies": selectRefs,
+			},
+		}
+		ensureRules(doc, "节点选择")
+		return
+	}
+
+	use := make([]any, 0, len(providerNames))
+	for _, n := range providerNames {
+		use = append(use, n)
+	}
+	doc["proxy-groups"] = []any{
+		map[string]any{
+			"name": "节点选择",
+			"type": "select",
+			"use":  use,
+		},
+	}
+	ensureRules(doc, "节点选择")
+}
+
+// ensureRules 没有可用规则时补一条 MATCH，保证流量会走 target 分组。
+func ensureRules(doc map[string]any, target string) {
+	if target == "" {
+		return
+	}
+	if rules, ok := doc["rules"].([]any); ok && len(rules) > 0 {
+		return // 已有规则就尊重用户的
+	}
+	doc["rules"] = []any{"GEOIP,CN,DIRECT", "MATCH," + target}
+}
+
+func firstGroupName(groups []any) string {
+	for _, g := range groups {
+		if m, ok := g.(map[string]any); ok {
+			if n, ok := m["name"].(string); ok && n != "" {
+				return n
+			}
+		}
+	}
+	return ""
+}
+
+func proxyNames(doc map[string]any) []string {
+	list, ok := doc["proxies"].([]any)
+	if !ok {
+		return nil
+	}
+	names := make([]string, 0, len(list))
+	for _, p := range list {
+		m, ok := p.(map[string]any)
+		if !ok {
+			continue
+		}
+		if n, ok := m["name"].(string); ok && n != "" {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+func providerKeys(doc map[string]any) []string {
+	m, ok := doc["proxy-providers"].(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // Stop 关闭所有监听与连接。
