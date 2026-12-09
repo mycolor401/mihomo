@@ -36,7 +36,7 @@ import java.io.File
  */
 class MihomoVpnService : VpnService() {
 
-    private var tun: ParcelFileDescriptor? = null
+    
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -66,7 +66,6 @@ class MihomoVpnService : VpnService() {
         // 先置位，再干活：这样 ViewModel 的 preloadCore / reloadWithoutTun
         // 在整个建网过程中都不会插进来写无 TUN 配置
         starting = true
-        var pfd: ParcelFileDescriptor? = null
         try {
             val prefs = Prefs(this)
             val config = ConfigStore(this).ensureRuntimeConfig()
@@ -77,14 +76,27 @@ class MihomoVpnService : VpnService() {
             controllerPort = port
 
             // 分流在系统层做（见 buildTun），这里把名单一并传进去
-            pfd = buildTun(prefs.mtu, prefs.splitMode, splitPackages(prefs.splitPackages))
-            tun = pfd
+            val pfd = buildTun(prefs.mtu, prefs.splitMode, splitPackages(prefs.splitPackages))
+
+            // 关键：detachFd() 把 fd 的所有权移交给 native，ParcelFileDescriptor 不再管它。
+            //
+            // 之前直接传 pfd.fd，Kotlin 侧仍然持有所有权，而 Go 侧也开始读写同一个 fd。
+            // Android 的 fdsan 检测到双重所有权后直接 SIGABRT：
+            //   fdsan: failed to exchange ownership of file descriptor: fd N is owned by
+            //          ParcelFileDescriptor, was expected to be unowned
+            //   Fatal signal 6 in tid binder
+            // 表现就是「点连接立刻回到桌面」。
+            //
+            // 之后再也不能 close() 这个 ParcelFileDescriptor，也不能用它的 fd 字段
+            // （detachFd 之后访问 fd 会抛 IllegalStateException）。fd 由内核负责关闭。
+            val fd = pfd.detachFd()
+            runCatching { pfd.close() } // detach 后 close 是空操作，仅释放 Java 对象
 
             Core.init(homeDirOf(this))
             Core.startLog(java.io.File(homeDirOf(this), "core.log").absolutePath)
             Core.load(
                 config.absolutePath,
-                pfd.fd,
+                fd,
                 prefs.tunStack,
                 prefs.mtu,
                 prefs.secret,
@@ -99,14 +111,12 @@ class MihomoVpnService : VpnService() {
             lastError = null
             prefs.lastStartAt = System.currentTimeMillis()
             notify("已连接")
-            Log.i(TAG, "tunnel up, fd=${pfd.fd}, port=$port, stack=${prefs.tunStack}, mtu=${prefs.mtu}")
+            Log.i(TAG, "tunnel up, fd=$fd, port=$port, stack=${prefs.tunStack}, mtu=${prefs.mtu}")
         } catch (t: Throwable) {
             Log.e(TAG, "tunnel start failed", t)
             lastError = t.message ?: t.javaClass.simpleName
             active = false
             runCatching { Core.stop() }
-            runCatching { pfd?.close() }
-            tun = null
             stopForegroundCompat()
             stopSelf()
         } finally {
@@ -183,10 +193,10 @@ class MihomoVpnService : VpnService() {
     private suspend fun shutdown() {
         // 立即置位，让 UI 马上反映「已断开」，不等内核卸载完成
         active = false
-        runCatching { tun?.close() }
-        tun = null
 
-        // 断开 VPN 不等于停内核：降级成无 TUN 模式重载一次
+        // 断开 VPN 不等于停内核：降级成无 TUN 模式重载一次。
+        // fd 已在建立时 detachFd 移交给内核，由内核在重载时自行关闭，
+        // Kotlin 侧不能再持有或关闭它。
         withContext(Dispatchers.IO) {
             runCatching {
                 val prefs = Prefs(this@MihomoVpnService)
@@ -220,8 +230,6 @@ class MihomoVpnService : VpnService() {
 
     override fun onDestroy() {
         active = false
-        runCatching { tun?.close() }
-        tun = null
         scope.cancel()
         super.onDestroy()
     }
