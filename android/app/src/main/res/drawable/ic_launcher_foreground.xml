@@ -1,31 +1,99 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  图标意象：云层 + 一束穿透而上的光柱（“穿云”）。
-  底部两团叠加的云，中间一支向上的箭头冲出去。
+  穿云 · 自适应图标前景
+  ------------------------------------------------------------------
+  意象：一道利落的光箭自下方的云中腾起，破云而上。
+
+  相比旧图标的改动：
+   1. 旧版两团「云」是暗青叠亮青，在近黑底上糊成一块，轮廓读不出来；
+      现在云改用「三团圆弧 + 圆底基座」拼成一片，填充自上而下渐变
+      （亮青 #5CE7F5 → 深青 #0E6E86），顶部亮、底部沉，层次分明。
+   2. 旧版箭头上还压了一根同色的短光柱，和箭头黏在一起显得脏；
+      现在只留一支干净的白到浅青渐变的箭，体量更大、头部更锋利。
+   3. 全部图形收在 108 视口内的安全区（距中心 ≤33dp），
+      被圆形 / 方圆遮罩裁切时不会切到箭尖或云边。
+
+  注：前景会被启动器的形状遮罩裁切，四角留白是正常的，不要往外撑。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- 云层：外层深青 -->
-    <path
-        android:fillColor="#164E63"
-        android:pathData="M24,72 a12,12 0 0,1 12,-12 a15,15 0 0,1 29,-3 a11,11 0 0,1 10,15 z" />
-    <!-- 云层：内层亮青（半透明） -->
-    <path
-        android:fillColor="#22D3EE"
-        android:fillAlpha="0.55"
-        android:pathData="M26,72 a11,11 0 0,1 11,-11 a14,14 0 0,1 27,-3 a10,10 0 0,1 9,14 z" />
+    <!-- ================= 云 =================
+         三团圆弧 + 圆底基座，用同一套渐变填充，视觉上融成整片云。
+         渐变坐标写在视口绝对坐标里，所以各块拼起来是连续的。 -->
 
-    <!-- 穿透的光柱 -->
+    <!-- 左团 -->
     <path
-        android:fillColor="#67E8F9"
-        android:pathData="M50,54 L58,54 L58,34 L50,34 Z" />
+        android:pathData="M28,68 a12,12 0 1,0 24,0 a12,12 0 1,0 -24,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="50"
+                android:endX="54" android:endY="80">
+                <item android:offset="0" android:color="#5CE7F5" />
+                <item android:offset="1" android:color="#0E6E86" />
+            </gradient>
+        </aapt:attr>
+    </path>
 
-    <!-- 向上的箭头，冲出云层 -->
+    <!-- 中团（最高） -->
     <path
-        android:fillColor="#E0F2FE"
-        android:pathData="M54,18 L66,36 L58,36 L58,56 L50,56 L50,36 L42,36 Z" />
+        android:pathData="M39,62 a15,15 0 1,0 30,0 a15,15 0 1,0 -30,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="50"
+                android:endX="54" android:endY="80">
+                <item android:offset="0" android:color="#5CE7F5" />
+                <item android:offset="1" android:color="#0E6E86" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 右团 -->
+    <path
+        android:pathData="M57,68 a11,11 0 1,0 22,0 a11,11 0 1,0 -22,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="50"
+                android:endX="54" android:endY="80">
+                <item android:offset="0" android:color="#5CE7F5" />
+                <item android:offset="1" android:color="#0E6E86" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 圆底基座：平顶、下方圆角，把三团兜成一片云 -->
+    <path
+        android:pathData="M30,68 L78,68 L78,72 Q78,80 70,80 L38,80 Q30,80 30,72 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="50"
+                android:endX="54" android:endY="80">
+                <item android:offset="0" android:color="#5CE7F5" />
+                <item android:offset="1" android:color="#0E6E86" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- ================= 箭 =================
+         一体成型：箭尖 + 两肩 + 箭杆，杆尾扎进云里，形成「穿云」之势。 -->
+    <path
+        android:pathData="M54,24 L66,44 L58,44 L58,76 L50,76 L50,44 L42,44 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="24"
+                android:endX="54" android:endY="76">
+                <item android:offset="0" android:color="#FFFFFF" />
+                <item android:offset="1" android:color="#A6F3FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

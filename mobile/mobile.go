@@ -28,7 +28,9 @@ const (
 	SplitExclude = "exclude"
 )
 
-const testURL = "http://www.gstatic.com/generate_204"
+// 健康检查统一走 HTTPS：明文 HTTP 会被机场劫持测速或不兼容重复 HEAD，
+// 好节点被误判成 dead（内核日志 alive:false delay:65535），选择器原地不动。
+const testURL = "https://www.gstatic.com/generate_204"
 
 // DefaultController 是兜底监听地址。实际端口由 App 侧动态挑选，
 // 因为 9090 是 Clash 系客户端的默认端口，同时开着别的客户端会绑不上。
@@ -274,6 +276,7 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 
 	// 关键：把「有节点但没分组」的配置补全，否则客户端看不到任何可选节点
 	ensureGroups(doc)
+	sanitizeGroups(doc)
 
 	// 剥离依赖 geo 数据文件的规则，避免内核启动时同步下载阻塞
 	stripGeoRules(doc)
@@ -589,4 +592,87 @@ func Stop() {
 // Home 返回当前工作目录。
 func Home() string {
 	return homeDir
+}
+
+// sanitizeGroups 收敛 proxy-groups / proxy-providers 的健康检查参数。
+//
+// 机场订阅常把 url-test 的 interval 写成 86400（整整 24 小时才测一次），
+// fallback 写成 7200；url 又用 http://。明文 HTTP 的 generate_204 会被机场
+// 拿来劫持测速，或者不兼容重复 HEAD 请求，健康检查把好节点误判成 dead
+// （内核日志 alive:false delay:65535）—— 表现就是「连上了却时不时卡死、
+// 得手动去换节点」。这里统一：url 升 HTTPS、interval 收到 5 分钟内、
+// url-test 补 tolerance，让选择器能及时跟随节点真实质量。
+func sanitizeGroups(doc map[string]any) {
+	if groups, ok := doc["proxy-groups"].([]any); ok {
+		for _, g := range groups {
+			if gm, ok := g.(map[string]any); ok {
+				sanitizeHealthCheck(gm)
+			}
+		}
+	}
+	if provs, ok := doc["proxy-providers"].(map[string]any); ok {
+		for _, p := range provs {
+			if pm, ok := p.(map[string]any); ok {
+				if hc, ok := pm["health-check"].(map[string]any); ok {
+					sanitizeHealthCheck(hc)
+				}
+			}
+		}
+	}
+}
+
+// sanitizeHealthCheck 收敛单个健康检查块：
+// 分组把 url/interval 平铺在组对象上，provider 嵌在 health-check 下，两者结构同形。
+func sanitizeHealthCheck(m map[string]any) {
+	// 只处理确实要探测的组，select 这类没有 url 的不动。
+	typ, _ := m["type"].(string)
+	lower := strings.ToLower(typ)
+	probe := lower == "url-test" || lower == "fallback" || lower == "load-balance"
+	if _, hasURL := m["url"]; !hasURL && !probe {
+		return
+	}
+
+	// url 升级 HTTPS：只动已知的公共测速地址，别把用户自建的非 TLS 服务改坏。
+	if u, ok := m["url"].(string); ok && strings.HasPrefix(strings.ToLower(u), "http://") {
+		if strings.Contains(u, "generate_204") || strings.Contains(u, "gstatic.com") {
+			m["url"] = "https://" + u[len("http://"):]
+		}
+	}
+
+	// interval 收敛到 [60, 600] 秒。86400 那种一天一次等于永不重测。
+	if iv, ok := asInt(m["interval"]); ok {
+		if iv > 600 {
+			m["interval"] = 300
+		} else if iv < 60 {
+			m["interval"] = 60
+		}
+	} else if probe {
+		m["interval"] = 300
+	}
+
+	// url-test 补 tolerance，延迟小幅抖动时不至于频繁切换节点。
+	if lower == "url-test" {
+		if _, ok := m["tolerance"]; !ok {
+			m["tolerance"] = 50
+		}
+	}
+}
+
+// asInt 兼容 YAML 反序列化出的多种整数类型。
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int32:
+		return int(n), true
+	case int64:
+		return int(n), true
+	case uint32:
+		return int(n), true
+	case uint64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	}
+	return 0, false
 }

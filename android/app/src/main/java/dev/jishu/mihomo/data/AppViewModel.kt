@@ -664,7 +664,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val CONNECT_TIMEOUT = 15_000L
         private const val CORE_BOOT_TIMEOUT = 20_000L
         private const val DEFAULT_PORT = 19090
-        private const val TEST_URL = "http://www.gstatic.com/generate_204"
+        private const val TEST_URL = "https://www.gstatic.com/generate_204"
         private const val AUTO_UPDATE_INTERVAL = 6 * 60 * 60 * 1000L
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")
         private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")

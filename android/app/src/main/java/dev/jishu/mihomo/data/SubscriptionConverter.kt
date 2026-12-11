@@ -307,7 +307,7 @@ object SubscriptionConverter {
         sb.appendLine("proxy-groups:")
         sb.appendLine("  - name: \"自动选择\"")
         sb.appendLine("    type: url-test")
-        sb.appendLine("    url: \"http://www.gstatic.com/generate_204\"")
+        sb.appendLine("    url: \"https://www.gstatic.com/generate_204\"")
         sb.appendLine("    interval: 300")
         sb.appendLine("    proxies: [${names.joinToString(", ")}]")
         sb.appendLine("  - name: \"节点选择\"")
