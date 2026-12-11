@@ -1,19 +1,19 @@
-# build 失败 @ 2026-12-09T14:27:16Z
+# build 失败 @ 2026-12-11T02:39:29Z
 
-- commit: 0667877aa03547bce66d03706492326b91f476c8
-- run: 48323039335
+- commit: 6b583545542897b4895fe23abe41e544f5d2ec68
+- run: 48699342564
 - go: go version go1.26.11 linux/amd64
 - sdk: /usr/local/lib/android/sdk
 - ndk: /usr/local/lib/android/sdk/ndk/27.3.13750724
 
 ## 步骤轨迹（最后一行 = 卡住的位置）
 ```
-STEP sdk-env 14:23:08
-STEP ndk 14:23:08
-STEP gomobile-install 14:23:08
-STEP go-get-tool 14:23:18
-STEP bind 14:23:19
-STEP unit-test 14:25:41
+STEP sdk-env 02:36:13
+STEP ndk 02:36:13
+STEP gomobile-install 02:36:13
+STEP go-get-tool 02:36:19
+STEP bind 02:36:20
+STEP unit-test 02:38:15
 ```
 
 ## /tmp/sdk-probe.log
@@ -53,29 +53,29 @@ android-37.2-beta3
 
 ## /tmp/gomobile-install.log
 ```
-go: downloading golang.org/x/mobile v0.0.0-20261202152028-1141fba19917
-go: downloading golang.org/x/mod v0.43.0
+go: downloading golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca
+go: downloading golang.org/x/mod v0.44.0
 go: downloading golang.org/x/sync v0.25.0
-go: downloading golang.org/x/tools v0.53.0
+go: downloading golang.org/x/tools v0.54.0
 ```
 
 ## /tmp/goget.log
 ```
-go: downloading golang.org/x/crypto v0.59.0
-go: downloading golang.org/x/net v0.63.0
-go: downloading golang.org/x/sys v0.50.0
-go: downloading golang.org/x/term v0.48.0
-go: downloading golang.org/x/text v0.44.0
+go: downloading golang.org/x/crypto v0.61.0
+go: downloading golang.org/x/net v0.65.0
+go: downloading golang.org/x/sys v0.51.0
+go: downloading golang.org/x/term v0.49.0
+go: downloading golang.org/x/text v0.45.0
 go: upgraded go 1.20 => 1.26.0
-go: upgraded golang.org/x/crypto v0.33.0 => v0.59.0
-go: added golang.org/x/mobile v0.0.0-20261202152028-1141fba19917
-go: upgraded golang.org/x/mod v0.20.0 => v0.43.0
-go: upgraded golang.org/x/net v0.35.0 => v0.63.0
+go: upgraded golang.org/x/crypto v0.33.0 => v0.61.0
+go: added golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca
+go: upgraded golang.org/x/mod v0.20.0 => v0.44.0
+go: upgraded golang.org/x/net v0.35.0 => v0.65.0
 go: upgraded golang.org/x/sync v0.11.0 => v0.25.0
-go: upgraded golang.org/x/sys v0.30.0 => v0.50.0
-go: upgraded golang.org/x/term v0.29.0 => v0.48.0
-go: upgraded golang.org/x/text v0.22.0 => v0.44.0
-go: upgraded golang.org/x/tools v0.24.0 => v0.53.0
+go: upgraded golang.org/x/sys v0.30.0 => v0.51.0
+go: upgraded golang.org/x/term v0.29.0 => v0.49.0
+go: upgraded golang.org/x/text v0.22.0 => v0.45.0
+go: upgraded golang.org/x/tools v0.24.0 => v0.54.0
 ```
 
 ## /tmp/bind.log
@@ -99,41 +99,48 @@ Daemon will be stopped at the end of the build
 > Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
 > Task :app:preBuild UP-TO-DATE
 > Task :app:preDebugBuild UP-TO-DATE
-> Task :app:generateDebugResValues
 > Task :app:checkDebugAarMetadata
+> Task :app:generateDebugResValues
 > Task :app:mapDebugSourceSetPaths
 > Task :app:generateDebugResources
 > Task :app:packageDebugResources
-> Task :app:createDebugCompatibleScreenManifests
-> Task :app:mergeDebugResources
-> Task :app:extractDeepLinksDebug
-> Task :app:parseDebugLocalResources
-> Task :app:processDebugMainManifest
-> Task :app:processDebugManifest
-> Task :app:processDebugManifestForPackage
-> Task :app:javaPreCompileDebug
-> Task :app:preDebugUnitTestBuild UP-TO-DATE
-> Task :app:javaPreCompileDebugUnitTest FROM-CACHE
-> Task :app:processDebugResources
+> Task :app:mergeDebugResources FAILED
 
-> Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:107:17 No value passed for parameter 'mode'.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:254:21 No value passed for parameter 'mode'.
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1796826347545.json
+> Task :app:parseDebugLocalResources FAILED
+[Fatal Error] ic_launcher_foreground.xml:4:5: The string "--" is not permitted within comments.
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1796956701030.json
 
-FAILURE: Build failed with an exception.
+FAILURE: Build completed with 2 failures.
 
+1: Task failed with an exception.
+-----------
 * What went wrong:
-Execution failed for task ':app:compileDebugKotlin'.
-> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
-   > Compilation error. See log for more details
+Execution failed for task ':app:mergeDebugResources'.
+> A failure occurred while executing com.android.build.gradle.internal.res.ResourceCompilerRunnable
+   > Resource compilation failed (Failed to compile resource file: /home/runner/work/mihomo/mihomo/android/app/src/main/res/drawable/ic_launcher_foreground.xml: . Cause: javax.xml.stream.XMLStreamException: ParseError at [row,col]:[4,5]
+     Message: The string "--" is not permitted within comments.). Check logs for more details.
 
 * Try:
 > Run with --stacktrace option to get the stack trace.
 > Run with --info or --debug option to get more log output.
 > Run with --scan to get full insights.
 > Get more help at https://help.gradle.org.
+==============================================================================
 
-BUILD FAILED in 1m 34s
-16 actionable tasks: 15 executed, 1 from cache
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:parseDebugLocalResources'.
+> A failure occurred while executing com.android.build.gradle.internal.res.ParseLibraryResourcesTask$ParseResourcesRunnable
+   > Failed to parse XML file '/home/runner/work/mihomo/mihomo/android/app/build/intermediates/packaged_res/debug/packageDebugResources/drawable/ic_launcher_foreground.xml'
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+BUILD FAILED in 1m 13s
+7 actionable tasks: 7 executed
 ```
