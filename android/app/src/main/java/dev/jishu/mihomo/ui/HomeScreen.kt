@@ -1,13 +1,5 @@
 package dev.jishu.mihomo.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,17 +27,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.UiState
@@ -221,15 +210,11 @@ private fun StatusCard(
 ) {
     val scheme = MaterialTheme.colorScheme
 
-    val container by animateColorAsState(
-        targetValue = when {
-            error != null -> scheme.errorContainer.copy(alpha = 0.55f)
-            running -> scheme.primaryContainer.copy(alpha = 0.55f)
-            else -> scheme.surface
-        },
-        animationSpec = tween(400),
-        label = "container",
-    )
+    val container = when {
+        error != null -> scheme.errorContainer.copy(alpha = 0.55f)
+        running -> scheme.primaryContainer.copy(alpha = 0.55f)
+        else -> scheme.surface
+    }
 
     SectionCard(
         modifier = Modifier
@@ -288,33 +273,15 @@ private fun StatusCard(
     }
 }
 
-/** 84dp 的状态环，比原来 236dp 的电源球克制得多。 */
+/** 84dp 的状态环，纯静态，不做任何动画。 */
 @Composable
 private fun StatusRing(running: Boolean, connecting: Boolean, hasError: Boolean) {
     val scheme = MaterialTheme.colorScheme
-    val active = running || connecting
-
-    val infinite = rememberInfiniteTransition(label = "ring")
-    val spin by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (connecting) 900 else 2600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "spin",
-    )
-    val pulse by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart),
-        label = "pulse",
-    )
-    val glow by animateFloatAsState(if (active) 1f else 0f, tween(350), label = "glow")
 
     val ringColor = when {
         hasError -> scheme.error
         running -> scheme.primary
+        connecting -> scheme.secondary
         else -> scheme.outlineVariant
     }
 
@@ -327,41 +294,27 @@ private fun StatusRing(running: Boolean, connecting: Boolean, hasError: Boolean)
             drawCircle(color = ringColor.copy(alpha = 0.22f), radius = r, style = Stroke(width = stroke))
 
             when {
-                // 连接中：一段弧旋转
-                connecting -> rotate(spin) {
-                    drawArc(
-                        color = ringColor,
-                        startAngle = 0f,
-                        sweepAngle = 90f,
-                        useCenter = false,
-                        topLeft = Offset(stroke / 2, stroke / 2),
-                        size = Size(size.width - stroke, size.height - stroke),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round),
-                    )
-                }
+                // 连接中：一段固定不动的 270° 弧，表示「还没转满」，不做旋转
+                connecting -> drawArc(
+                    color = ringColor,
+                    startAngle = -90f,
+                    sweepAngle = 270f,
+                    useCenter = false,
+                    topLeft = Offset(stroke / 2, stroke / 2),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
 
-                // 已连接：完整渐变环 + 光晕
-                running -> {
-                    if (glow > 0.01f) {
-                        drawCircle(
-                            color = ringColor.copy(alpha = 0.16f * (1f - pulse)),
-                            radius = r * (1f + pulse * 0.35f),
-                        )
-                    }
-                    drawArc(
-                        brush = Brush.sweepGradient(listOf(ringColor, scheme.secondary, ringColor)),
-                        startAngle = -90f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = Offset(stroke / 2, stroke / 2),
-                        size = Size(size.width - stroke, size.height - stroke),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round),
-                    )
-                }
+                // 已连接：完整实心环
+                running -> drawCircle(
+                    color = ringColor,
+                    radius = r,
+                    style = Stroke(width = stroke),
+                )
             }
         }
 
-        // 中心：已连接是实心点，否则是空心圈
+        // 中心：已连接 / 出错是实心点，其余是空心圈
         Box(
             Modifier
                 .size(34.dp)

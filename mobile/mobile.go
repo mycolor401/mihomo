@@ -45,26 +45,67 @@ var (
 	// 避免旧的 shutdown（无 TUN 重载）把新连上的隧道配置覆盖掉。
 	loadGen   uint64
 	appliedGen uint64
+	logStarted bool
 )
+
+// 日志文件上限：超过就截断，避免跨重启无限累积（历史踩过 16MB 的坑）。
+const maxLogBytes = 8 << 20 // 8MB
 
 // StartLog 把内核日志写到文件，供 App 侧读取。
 //
 // 为什么需要它：mihomo 的 log 包默认写 os.Stdout，在 gomobile 绑定下 stdout
 // 是黑洞，logcat 里一条都看不到 —— 出问题时完全没有观测手段。
+//
+// 三处关键修正（否则日志会失控）：
+//  1. 只启动一次。StartLog 每次建隧道都会被调用，不加守卫会每次重连都新开一个
+//     goroutine + 文件句柄，连得多了句柄和内存一直涨。
+//  2. 按当前级别过滤。log.Subscribe() 订阅的是**原始事件流**，绕过了 log.print
+//     里的 level 判断，配置写 info 也会把 debug 全写进文件（实测 89% 是 debug）。
+//  3. 超过上限就截断。原来是 O_APPEND 只加不减，跨重启一路累积，
+//     跑一晚上能到 16MB+，既占空间又拖慢读取。
 func StartLog(path string) error {
 	mu.Lock()
 	defer mu.Unlock()
+
+	if logStarted {
+		return nil // 已有写手，重复调用直接返回，避免句柄/goroutine 泄漏
+	}
+
+	// 上次运行残留的日志超过上限就先清空，避免跨重启无限累积。
+	if fi, err := os.Stat(path); err == nil && fi.Size() > maxLogBytes {
+		_ = os.Truncate(path, 0)
+	}
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
+	logStarted = true
+
+	var written int64
+	if fi, err := f.Stat(); err == nil {
+		written = fi.Size()
+	}
+
 	go func() {
 		sub := log.Subscribe()
 		defer log.UnSubscribe(sub)
 		for msg := range sub {
-			_, _ = f.WriteString(time.Now().Format("15:04:05.000") + " " +
-				msg.LogLevel.String() + " " + msg.Payload + "\n")
+			// 订阅到的是过滤前的原始事件，必须在这里按当前级别再挡一次。
+			// 枚举序：DEBUG=0 < INFO=1 < WARNING=2 < ERROR=3 < SILENT=4，
+			// 数值小于当前 level 的属于「更啰嗦」，直接丢弃。
+			if msg.LogLevel < log.Level() {
+				continue
+			}
+			line := time.Now().Format("15:04:05.000") + " " +
+				msg.LogLevel.String() + " " + msg.Payload + "\n"
+			n, _ := f.WriteString(line)
+			// 单次运行内也设上限，长连接跑几天也不会撑爆存储。
+			written += int64(n)
+			if written > maxLogBytes {
+				_ = f.Truncate(0)
+				written = 0
+			}
 		}
 	}()
 	return nil
@@ -89,9 +130,32 @@ func Version() string {
 	return "mihomo " + C.Version
 }
 
-// SetLogLevel 设置核心日志级别：0=silent 1=error 2=warning 3=info 4=debug 5=verbose。
+// SetLogLevel 设置核心日志级别。
+//
+// 入参是 UI 序号：0=silent 1=error 2=warning 3=info 4=debug 5=verbose，
+// 但内核枚举是 0=DEBUG 1=INFO 2=WARNING 3=ERROR 4=SILENT —— 两套编号不一致。
+// 以前直接把 UI 序号当内核值用，导致选「info」在核心里变成 ERROR、
+// 选「debug」变成 SILENT、选「silent」变成 DEBUG，日志级别整个错位。
+// 这里显式映射，别再让序号和枚举混用。
 func SetLogLevel(level int32) {
-	log.SetLevel(log.LogLevel(level))
+	var lv log.LogLevel
+	switch level {
+	case 0:
+		lv = log.SILENT
+	case 1:
+		lv = log.ERROR
+	case 2:
+		lv = log.WARNING
+	case 3:
+		lv = log.INFO
+	case 4:
+		lv = log.DEBUG
+	case 5:
+		lv = log.DEBUG // 内核没有 verbose，钳到 debug
+	default:
+		lv = log.INFO
+	}
+	log.SetLevel(lv)
 }
 
 // TestConfig 只做配置解析校验，不启动任何监听。
@@ -280,6 +344,7 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 
 	// 剥离依赖 geo 数据文件的规则，避免内核启动时同步下载阻塞
 	stripGeoRules(doc)
+	injectRejectRules(doc)
 
 	return yaml.Marshal(doc)
 }
@@ -675,4 +740,25 @@ func asInt(v any) (int, bool) {
 		return int(n), true
 	}
 	return 0, false
+}
+
+// 已知会解析到 0.0.0.1（死地址）却被客户端反复重试的心跳/埋点域名。
+// 直连必然 i/o timeout，客户端却不停重连 —— 实测一秒内几次，跑几小时
+// 上万条 dial 失败，白建无效连接还猛刷日志（zplan.gtimg.cn 单域名就 2000+ 条 warning）。
+// 直接 REJECT，让失败变成瞬时返回，不再堆积 socket 和日志。
+var deadDomains = []string{
+	"zplan.gtimg.cn",
+	"logsdata.cxkfwn.com",
+}
+
+// injectRejectRules 把死域名的 REJECT 规则插到规则表最前面。
+// 必须前置：否则会被 DOMAIN-SUFFIX,cn → DIRECT 之类的规则先命中走直连。
+func injectRejectRules(doc map[string]any) {
+	rules, _ := doc["rules"].([]any)
+	head := make([]any, 0, len(deadDomains)+len(rules))
+	for _, d := range deadDomains {
+		head = append(head, "DOMAIN,"+d+",REJECT")
+	}
+	head = append(head, rules...)
+	doc["rules"] = head
 }
