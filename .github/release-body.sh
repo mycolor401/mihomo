@@ -51,6 +51,8 @@ fi
 if [ -s "$SEC" ]; then
   awk -v snip="$SEC" '
     /<!--[[:space:]]*CHANGELOG[[:space:]]*-->/ {
+      print "### 这一版的变化"
+      print ""
       while ((getline line < snip) > 0) print line
       close(snip); next
     }
