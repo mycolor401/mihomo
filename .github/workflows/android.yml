@@ -305,6 +305,11 @@ jobs:
           retention-days: 30
 
       # 打 tag（v*）时自动发版：按 ABI 拆开的 APK 全部挂到 Release 资产上
+      - name: Prepare release body
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          bash .github/release-body.sh
+
       - name: Publish Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -312,55 +317,7 @@ jobs:
           files: out/*.apk
           name: ${{ github.ref_name }}
           fail_on_unmatched_files: true
-          body: |
-            穿云 —— Android 上的一键代理工具，内核是 [mihomo](https://github.com/MetaCubeX/mihomo)（Clash.Meta），
-            取自本仓库 `Meta` 分支原样编译，通过 gomobile 绑定后打进 APK。
-
-            ### 下载哪个
-            只有一个包：`app-arm64-v8a-release.apk`（arm64-v8a，Android 8.0 及以上）。
-            体积约 40MB，大头是内核 so，属正常。
-
-            ### 安装
-            - 无需 root
-            - **这一版换了签名密钥，无法覆盖安装旧版**：请先卸载旧版再装（订阅需要重新导入一次）
-              原因：旧的签名密钥曾暴露在公开仓库中，任何人拿到都能伪造出与官方同源的包，
-              所以必须作废重签。此后签名固定，后续版本可正常覆盖升级
-            - 手机上同时只能跑一个 VPN。装了 Clash Meta 之类的，用穿云前先把它断开
-
-            ### 这一版的变化
-            - **修复「模式点了没反应」**：内核在 `cmfa` 构建下会开启 embed 模式，
-              而 embed 模式不注册 `PATCH /configs` 路由（实测 405 `Allow: GET`），
-              所以点「全局 / 直连」界面纹丝不动。现在模式切换改走「写偏好 + 重载内核」，
-              目标模式由配置装载阶段强制写入，点了立即生效
-            - **分流时自动纠正直连模式**：直连模式下流量不走代理，分流形同虚设。
-              设了「只代理这几个应用」却打不开谷歌 / TG 时，App 会自动切回规则模式并给出提示
-            - **状态卡副标题不再重复**：主标题已是「已接管流量」，副标题改为只说补充信息
-              （如「仅代理 2 个应用，其余直连」）；直连模式下明确提示「流量不走代理」
-            - **修复「连上了但上不了网」**：TUN 的 IPv4 地址现在与内核由 `fake-ip-range`
-              派生的地址保持一致（198.18.0.1/30）。此前两边不一致导致内核
-              `bind: cannot assign requested address`，TUN 从未真正建立，界面却显示已接管流量
-            - **不再出现假「已连接」**：建隧道后会确认 `tun0` 真的起来了才置为已连接，
-              失败直接报错并指向日志，不会再有连上却没网的状态
-            - **选中模式不再被订阅覆盖**：之前订阅自带 `mode: rule` 会让界面选的「全局」失效，
-              重连一次就被打回去；现在模式以用户选择为准
-            - **删除订阅加二次确认**：订阅链接一般不备份，误删要重新找机场要
-            - **订阅名不再叫 `subscribe`**：末段是通用词时自动回退到机场域名
-            - **代理页**：规则模式下 `GLOBAL` 组会标注「仅全局模式生效」，避免选了没反应
-            - **配置页**：用量进度条去掉多余端点；自动更新文案改为「启动时若超过 6 小时未更新，自动拉取」
-            - **连接页**：去掉手动刷新按钮（列表本就定时轮询自动更新）
-
-            ### 功能
-            - **导入订阅**：粘贴链接或扫码，支持 Clash 配置、base64 订阅、ss / vmess / trojan / vless / hysteria2
-            - **一键开关**：首页电源环，连上即接管流量
-            - **选节点**：按策略组选，支持整组测速、单节点测速
-            - **看连接**：实时活动连接，可单条或全部断开
-            - **看流量**：订阅已用 / 剩余 / 到期一目了然
-            - **按应用分流**：只代理选中应用，或排除选中应用
-            - **快捷设置磁贴**：下拉通知栏一键开关
-            - **跟随系统深浅色**，Android 12+ 支持壁纸取色（可在配置页关掉，换回青蓝品牌色）
-
-            ### 注意
-            内核沿用 mihomo 的 GPL-3.0 许可。
+          body_path: release-body.md
 
       - name: Publish failure log
         if: failure()
