@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.UiState
 import dev.jishu.mihomo.data.formatBytes
+import dev.jishu.mihomo.data.formatDuration
 
 /**
  * 概览页。
@@ -130,6 +131,21 @@ fun HomeScreen(
                     StatCell("下载", formatBytes(state.traffic.down), Modifier.weight(1f), scheme.secondary)
                     StatCell("连接", state.traffic.connections.toString(), Modifier.weight(1f))
                 }
+                // 运行时长只在真的接管流量后才有意义：数据来自 prefs.lastStartAt，
+                // 由 VpnService 在隧道建好的那一刻写入，不是 UI 自己起表。
+                if (state.running && state.startedAt > 0) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        CardLabel("已运行")
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            formatDuration(System.currentTimeMillis() - state.startedAt),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
 
@@ -211,14 +227,14 @@ private fun StatusCard(
     val scheme = MaterialTheme.colorScheme
 
     val container = when {
-        error != null -> scheme.errorContainer.copy(alpha = 0.55f)
-        running -> scheme.primaryContainer.copy(alpha = 0.55f)
-        else -> scheme.surface
+        error != null -> scheme.errorContainer.copy(alpha = 0.45f)
+        running -> scheme.primaryContainer.copy(alpha = 0.42f)
+        else -> GlassSurface
     }
 
     SectionCard(
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(CardCorner))
             .background(container)
             .clickable { onToggle() },
     ) {

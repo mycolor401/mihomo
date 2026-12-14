@@ -134,12 +134,25 @@ private fun ConnectionRow(item: ConnectionItem, onClose: () -> Unit) {
         }
         if (item.rule.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
-            Text(
-                "规则：${item.rule}",
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-            )
+            // 规则做成小胶囊并按类型着色：直连/放行类灰、代理类主色，
+            // 一屏几十条连接时不用逐字读也能快速分辨走向。
+            val proxied = !item.rule.startsWith("Match") &&
+                !item.rule.contains("DIRECT", true) &&
+                !item.rule.contains("REJECT", true)
+            val ruleColor = if (proxied) scheme.primary else scheme.onSurfaceVariant
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(ruleColor.copy(alpha = 0.10f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    "规则：${item.rule}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ruleColor,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

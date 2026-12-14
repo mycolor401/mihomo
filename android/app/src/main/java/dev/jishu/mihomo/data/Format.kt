@@ -14,3 +14,19 @@ fun formatBytes(bytes: Long): String {
     }
     return String.format(Locale.US, "%.1f %s", value, units[index])
 }
+
+/** 时长格式化：秒级到天级，紧凑显示。纯函数，可单测。 */
+fun formatDuration(millis: Long): String {
+    if (millis <= 0) return "-"
+    val totalSec = millis / 1000
+    val d = totalSec / 86400
+    val h = (totalSec % 86400) / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return when {
+        d > 0 -> "${d}天${h}小时"
+        h > 0 -> "${h}小时${m}分"
+        m > 0 -> "${m}分${s}秒"
+        else -> "${s}秒"
+    }
+}

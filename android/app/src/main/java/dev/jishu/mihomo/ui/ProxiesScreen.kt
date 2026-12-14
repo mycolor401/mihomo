@@ -315,12 +315,12 @@ private fun NodeRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val bg by animateColorAsState(
-        targetValue = if (selected) scheme.primaryContainer.copy(alpha = 0.55f) else scheme.surface,
+        targetValue = if (selected) scheme.primaryContainer.copy(alpha = 0.55f) else GlassSurface,
         animationSpec = tween(150),
         label = "bg",
     )
-    val borderColor = if (selected) scheme.primary.copy(alpha = 0.45f)
-    else scheme.outlineVariant.copy(alpha = 0.5f)
+    val borderColor = if (selected) scheme.primary.copy(alpha = 0.5f)
+    else GlassBorder
 
     Row(
         modifier = Modifier

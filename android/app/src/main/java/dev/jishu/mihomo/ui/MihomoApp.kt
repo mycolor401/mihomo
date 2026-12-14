@@ -189,7 +189,7 @@ fun PageHeader(
     }
 }
 
-/** 通用卡片：实心底 + 1dp 描边，浅色靠描边分层，深色靠色阶分层。 */
+/** 通用卡片：玻璃质感面板 + 1dp 细描边，全局统一圆角。 */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
@@ -198,12 +198,12 @@ fun SectionCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surface)
+            .clip(RoundedCornerShape(CardCorner))
+            .background(GlassSurface)
             .border(
                 1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                RoundedCornerShape(20.dp),
+                GlassBorder,
+                RoundedCornerShape(CardCorner),
             )
             .padding(16.dp),
         content = content,

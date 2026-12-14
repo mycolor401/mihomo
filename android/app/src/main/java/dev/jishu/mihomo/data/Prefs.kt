@@ -65,9 +65,10 @@ class Prefs(context: Context) {
         get() = sp.getLong(KEY_LAST_UPDATE, 0L)
         set(value) = sp.edit().putLong(KEY_LAST_UPDATE, value).apply()
 
-    /** 动态取色（Material You）：Android 12+ 跟随壁纸配色 */
+    /** 动态取色（Material You）：Android 12+ 跟随壁纸配色。
+     *  默认关闭 —— 开着会用壁纸色覆盖整套青蓝品牌色，玻璃卡片的描边与状态色也跟着漂移。 */
     var dynamicColor: Boolean
-        get() = sp.getBoolean(KEY_DYNAMIC_COLOR, true)
+        get() = sp.getBoolean(KEY_DYNAMIC_COLOR, false)
         set(value) = sp.edit().putBoolean(KEY_DYNAMIC_COLOR, value).apply()
 
     val secret: String

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.BottomSheetDefaults
@@ -60,14 +61,39 @@ fun LogsSheet(logs: List<LogLine>, onDismiss: () -> Unit, onClear: () -> Unit) {
             modifier = Modifier.fillMaxHeight(0.7f).fillMaxWidth().padding(horizontal = 16.dp),
         ) {
             items(logs) { line ->
-                Text(
-                    text = "${TIME_FORMAT.format(Date(line.time))}  ${line.level.take(4).padEnd(4)}  ${line.message}",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = levelColor(line.level),
-                    modifier = Modifier.padding(vertical = 2.dp),
-                )
+                // 级别做成固定宽度的着色标签，时间戳压成次级色，
+                // 正文保持等宽字体——扫读时先看颜色定位级别，再读内容。
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Text(
+                        text = TIME_FORMAT.format(Date(line.time)),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = line.level.take(4).uppercase(),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = levelColor(line.level),
+                        modifier = Modifier.width(36.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = line.message,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = scheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
             item { Spacer(Modifier.fillMaxWidth().padding(bottom = 24.dp)) }
         }

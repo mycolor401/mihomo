@@ -101,6 +101,34 @@ val Warn: Color
 val Bad: Color
     @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.error
 
+/* ---------------- 玻璃拟态表面 ----------------
+ * 只做质感升级，配色仍然走上面的品牌色（青蓝 + 紫），不引入新色系。
+ * 深色靠「半透明面板 + 白色细描边」提亮边缘，浅色靠「白底微透明 + 深色细描边」压边，
+ * 两边都不使用真实模糊（RenderEffect 要 API 31+，且低端机开销大），
+ * 观感上等价、性能上零代价。
+ */
+
+/** 卡片面板：深色略透出背景增加层次，浅色保持高不透明度保证可读。 */
+val GlassSurface: Color
+    @Composable @ReadOnlyComposable
+    get() = if (isSystemInDarkTheme()) {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+    }
+
+/** 卡片描边：深色用白描边，浅色用深描边，都比原来更细更淡，边界干净不抢内容。 */
+val GlassBorder: Color
+    @Composable @ReadOnlyComposable
+    get() = if (isSystemInDarkTheme()) {
+        Color.White.copy(alpha = 0.08f)
+    } else {
+        Color(0xFF0B1220).copy(alpha = 0.07f)
+    }
+
+/** 卡片圆角统一 22dp，落在 20–24 的区间里，比原来的 20 更柔和一点。 */
+val CardCorner = 22.dp
+
 /* ---------------- 排版与形状 ---------------- */
 
 private val MihomoTypography = Typography().let { base ->
