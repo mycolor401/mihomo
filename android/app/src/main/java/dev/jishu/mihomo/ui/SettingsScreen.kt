@@ -1,5 +1,6 @@
 package dev.jishu.mihomo.ui
 
+import android.content.Intent
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -48,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -288,6 +290,86 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        /* ---------- 常规：开机自启 ---------- */
+        item(key = "general") {
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("开机自启", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "开机后自动连接上次的订阅与节点；首次需先在 App 内授权过 VPN",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = vm.autoStart,
+                        onCheckedChange = vm::setAutoStart,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = scheme.onPrimary,
+                            checkedTrackColor = scheme.primary,
+                        ),
+                    )
+                }
+            }
+        }
+
+        /* ---------- 断网保护 ---------- */
+        item(key = "killswitch") {
+            val ctx = LocalContext.current
+            // 每次都读系统设置：用户从系统页回来要立刻反映最新状态，不能缓存
+            val alwaysOn = vm.isAlwaysOnVpn()
+            val blockNoVpn = vm.isBlockNoVpn()
+            SectionCard {
+                Text("断网保护", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                val status = when {
+                    alwaysOn && blockNoVpn -> "已开启"
+                    alwaysOn -> "部分开启"
+                    else -> "未开启"
+                }
+                val detail = when {
+                    alwaysOn && blockNoVpn ->
+                        "VPN 意外断开时会自动阻断流量，避免真实 IP 泄漏"
+                    alwaysOn ->
+                        "已设为常驻 VPN，但没勾选「阻止无 VPN 连接」，断开时仍会直连"
+                    else ->
+                        "VPN 断开时流量直接走本机网络，可能暴露真实 IP"
+                }
+                Text(
+                    status,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (alwaysOn && blockNoVpn) Good else scheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        // 这是系统级能力，应用没法自己开，只能把用户送到设置页
+                        runCatching {
+                            ctx.startActivity(
+                                Intent("android.settings.VPN_SETTINGS")
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }.onFailure {
+                            ctx.startActivity(
+                                Intent(android.provider.Settings.ACTION_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                ) {
+                    Text("去系统设置")
                 }
             }
         }

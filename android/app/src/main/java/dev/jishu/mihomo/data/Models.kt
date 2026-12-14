@@ -91,4 +91,10 @@ data class UiState(
     val importHint: String? = null,
     val busy: Boolean = false,
     val startedAt: Long = 0L,
+    /** 实时速率（字节/秒），由两次累计流量采样差算出；断开或刚连上时为 0 */
+    val speedUp: Long = 0L,
+    val speedDown: Long = 0L,
+    /** 出口 IP 检测结果：null 未测，「检测失败」表示请求失败 */
+    val exitIp: String? = null,
+    val exitIpChecking: Boolean = false,
 )

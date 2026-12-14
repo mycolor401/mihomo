@@ -123,6 +123,7 @@ fun MihomoApp(
                         onOpenProxies = { tab = 1 },
                         onDismissHint = vm::dismissHint,
                         onRetryBoot = vm::retryBootCore,
+                        onDetectExitIp = vm::detectExitIp,
                     )
 
                     1 -> ProxiesScreen(
@@ -238,6 +239,8 @@ fun StatCell(
     value: String,
     modifier: Modifier = Modifier,
     accent: Color? = null,
+    /** 可选的第二行小字，首页用来挂实时速率 */
+    sub: String? = null,
 ) {
     Column(modifier = modifier) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -248,6 +251,13 @@ fun StatCell(
             color = accent ?: MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.SemiBold,
         )
+        if (sub != null) {
+            Text(
+                sub,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

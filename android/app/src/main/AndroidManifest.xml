@@ -58,6 +58,17 @@
                 android:value="vpn-tunnel" />
         </service>
 
+        <!-- 开机自启：仅在用户在设置里打开开关时才会真正拉起隧道 -->
+        <receiver
+            android:name=".vpn.BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".tile.MihomoTileService"
             android:exported="true"

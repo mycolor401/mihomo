@@ -56,6 +56,7 @@ fun HomeScreen(
     onOpenProxies: () -> Unit,
     onDismissHint: () -> Unit = {},
     onRetryBoot: () -> Unit = {},
+    onDetectExitIp: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
 
@@ -127,8 +128,21 @@ fun HomeScreen(
                 CardLabel("流量")
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth()) {
-                    StatCell("上传", formatBytes(state.traffic.up), Modifier.weight(1f), scheme.primary)
-                    StatCell("下载", formatBytes(state.traffic.down), Modifier.weight(1f), scheme.secondary)
+                    // 累计值 + 实时速率：累计看总量，速率看当前是否在跑
+                    StatCell(
+                        "上传",
+                        formatBytes(state.traffic.up),
+                        Modifier.weight(1f),
+                        scheme.primary,
+                        sub = if (state.running) "${formatBytes(state.speedUp)}/s" else null,
+                    )
+                    StatCell(
+                        "下载",
+                        formatBytes(state.traffic.down),
+                        Modifier.weight(1f),
+                        scheme.secondary,
+                        sub = if (state.running) "${formatBytes(state.speedDown)}/s" else null,
+                    )
                     StatCell("连接", state.traffic.connections.toString(), Modifier.weight(1f))
                 }
                 // 运行时长只在真的接管流量后才有意义：数据来自 prefs.lastStartAt，
@@ -145,6 +159,34 @@ fun HomeScreen(
                             color = scheme.onSurfaceVariant,
                         )
                     }
+                }
+
+                // 出口 IP：用来确认流量到底有没有从节点出去。
+                // 必须经内核代理端口请求，否则测到的只是本机宽带 IP。
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    CardLabel("出口 IP")
+                    Spacer(Modifier.weight(1f))
+                    val ipText = when {
+                        state.exitIpChecking -> "检测中…"
+                        state.exitIp != null -> state.exitIp
+                        else -> "点此检测"
+                    }
+                    Text(
+                        ipText,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = when {
+                            state.exitIpChecking -> scheme.onSurfaceVariant
+                            state.exitIp == null -> scheme.primary
+                            state.exitIp == "检测失败" -> scheme.error
+                            else -> scheme.onSurfaceVariant
+                        },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !state.exitIpChecking) { onDetectExitIp() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
             }
         }

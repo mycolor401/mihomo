@@ -1,6 +1,7 @@
 package dev.jishu.mihomo.data
 
 import android.app.Application
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.jishu.mihomo.core.Core
@@ -22,6 +23,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
 
 /**
  * 唯一的状态持有者：轮询核心 API、订阅核心日志流、执行用户动作。
@@ -87,6 +93,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val dynamicColor: Boolean get() = prefs.dynamicColor
 
     private var tick = 0
+
+    /** 实时速率的采样基准：上一次的累计流量与采样时刻，两次相减算出速率。 */
+    private var lastUpBytes = 0L
+    private var lastDownBytes = 0L
+    private var lastSampleAt = 0L
 
     /** 「连接中」超时守护：卡住就自动回落到未连接并报错。 */
     private var connectWatchdog: Job? = null
@@ -254,6 +265,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         _connections.value = parseConnections(connRoot)
 
+        // 实时速率：拿两次累计流量的差值除以实际间隔。
+        // 累计值来自内核的 uploadTotal/downloadTotal，断开重连会归零，
+        // 差值可能为负 —— 统一钳到 0，避免出现「-2 MB/s」这种鬼数字。
+        val traffic = parseTraffic(connRoot)
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastSampleAt
+        var spUp = 0L
+        var spDown = 0L
+        if (vpnUp && lastSampleAt > 0L && elapsed in MIN_SAMPLE_GAP..MAX_SAMPLE_GAP) {
+            spUp = (traffic.up - lastUpBytes).coerceAtLeast(0L) * 1000L / elapsed
+            spDown = (traffic.down - lastDownBytes).coerceAtLeast(0L) * 1000L / elapsed
+        }
+        lastUpBytes = traffic.up
+        lastDownBytes = traffic.down
+        lastSampleAt = now
+
         val next = _state.value.copy(
             running = vpnUp,
             coreUp = true,
@@ -264,12 +291,79 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             mode = mode,
             groups = groups,
             currentProxy = current,
-            traffic = parseTraffic(connRoot),
+            traffic = traffic,
+            speedUp = if (vpnUp) spUp else 0L,
+            speedDown = if (vpnUp) spDown else 0L,
             lastError = err,
             startedAt = prefs.lastStartAt,
         )
         _state.update { prev -> if (prev == next) prev else next }
     }
+
+    /* ---------- 开机自启 ---------- */
+
+    /** 开机自启开关。关掉只是不监听开机广播，已建立的隧道不受影响。 */
+    val autoStart: Boolean get() = prefs.autoStart
+
+    fun setAutoStart(enabled: Boolean) {
+        prefs.autoStart = enabled
+    }
+
+    /* ---------- 出口 IP ---------- */
+
+    /**
+     * 检测当前出口 IP。
+     *
+     * 必须经内核的 mixed 端口发出：buildTun 把本应用 addDisallowedApplication 了，
+     * App 自己的流量不进 TUN，直接请求只能测到本机宽带 IP，看不出节点到底通没通。
+     */
+    fun detectExitIp() {
+        if (_state.value.exitIpChecking) return
+        _state.update { it.copy(exitIpChecking = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { fetchExitIp() }.getOrNull()
+            _state.update {
+                it.copy(exitIp = result ?: "检测失败", exitIpChecking = false)
+            }
+        }
+    }
+
+    private fun fetchExitIp(): String? {
+        // mixed-port 以内核实际配置为准；读不到再用默认值
+        val port = api().call("/configs").obj()?.int("mixed-port") ?: DEFAULT_MIXED_PORT
+        if (port <= 0) return null
+
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
+        val client = OkHttpClient.Builder()
+            .proxy(proxy)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+        return client.newCall(Request.Builder().url(EXIT_IP_URL).build()).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            resp.body?.string()?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }
+        }
+    }
+
+    /* ---------- 断网保护 ---------- */
+
+    /**
+     * 系统是否把本应用设为「始终开启的 VPN」。
+     *
+     * 应用层做不到真正的 kill switch —— 断网时阻止所有流量必须由系统设置完成。
+     * 这里只做状态读取，用于在界面上告诉用户「已开 / 未开」，并引导跳转。
+     */
+    fun isAlwaysOnVpn(): Boolean = runCatching {
+        val ctx = getApplication<Application>()
+        Settings.Secure.getString(ctx.contentResolver, ALWAYS_ON_VPN_APP) == ctx.packageName
+    }.getOrDefault(false)
+
+    /** 「阻止无 VPN 连接」是否开启，这才是断网时真正兜住泄漏的开关。 */
+    fun isBlockNoVpn(): Boolean = runCatching {
+        val ctx = getApplication<Application>()
+        Settings.Secure.getInt(ctx.contentResolver, ALWAYS_ON_VPN_LOCKDOWN, 0) == 1
+    }.getOrDefault(false)
 
     /* ---------- 日志 ---------- */
 
@@ -658,6 +752,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val POLL_INTERVAL = 2000L
+        /** 速率采样的有效间隔区间：太短会被抖动放大，太长（断线回来）算出来没意义 */
+        private const val MIN_SAMPLE_GAP = 200L
+        private const val MAX_SAMPLE_GAP = 10_000L
+        private const val DEFAULT_MIXED_PORT = 7890
+        private const val EXIT_IP_URL = "https://api.ipify.org"
+        /** Settings.Secure 里的系统级 VPN 配置项名，官方无常量，只能写字面量 */
+        private const val ALWAYS_ON_VPN_APP = "always_on_vpn_app"
+        private const val ALWAYS_ON_VPN_LOCKDOWN = "always_on_vpn_lockdown"
         private const val PROXY_EVERY = 3
         private const val MAX_LOGS = 200
         private const val TEST_CONCURRENCY = 8
