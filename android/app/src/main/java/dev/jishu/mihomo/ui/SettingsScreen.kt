@@ -75,6 +75,7 @@ fun SettingsScreen(
     activeProfileId: String?,
     onOpenApps: () -> Unit,
     onScan: () -> Unit,
+    onPickImage: () -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -123,10 +124,15 @@ fun SettingsScreen(
                     OutlinedButton(onClick = onScan, enabled = !state.busy) {
                         Text("扫码")
                     }
+                    // 别人把订阅二维码截图发过来时，手上没有第二台设备可以对着扫
+                    OutlinedButton(onClick = onPickImage, enabled = !state.busy) {
+                        Text("相册")
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "支持 Clash 配置、base64 订阅、ss / vmess / trojan / vless / hysteria2 链接",
+                    "支持 Clash 配置、base64 订阅、ss / vmess / trojan / vless / hysteria2 链接。" +
+                        "「相册」可识别截图里的订阅二维码",
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                 )

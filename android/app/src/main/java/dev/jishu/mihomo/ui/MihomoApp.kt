@@ -59,6 +59,7 @@ fun MihomoApp(
     vm: AppViewModel,
     onToggle: () -> Unit,
     onScan: () -> Unit,
+    onPickImage: () -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -137,6 +138,7 @@ fun MihomoApp(
                         activeProfileId = activeId,
                         onOpenApps = { showApps = true },
                         onScan = onScan,
+                        onPickImage = onPickImage,
                         onDynamicColorChange = onDynamicColorChange,
                     )
                 }
