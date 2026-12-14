@@ -67,6 +67,9 @@ class ConfigStore(private val context: Context) {
         file.writeText(result.body)
 
         val updated = meta.copy(
+            // 订阅名按 URL 重新推导一次：老版本会把 /feed/<32位hash> 的末段直接当名字，
+            // 用户看到的是一串乱码。刷新即修正，不用重新导入（重新导入要回去找机场要链接）。
+            name = if (meta.source == "url") nameFromUrl(meta.url) else meta.name,
             updatedAt = System.currentTimeMillis(),
             sizeBytes = file.length(),
             // 机场这次没返回用量头，就保留上次的值，不要清零
@@ -84,20 +87,53 @@ class ConfigStore(private val context: Context) {
         // 拿它当名字用户根本分不清是哪个机场。这类词直接跳过，退到域名。
         val generic = setOf(
             "subscribe", "sub", "api", "client", "link", "links", "clash",
-            "v1", "v2", "get", "download", "subscription",
+            "v1", "v2", "get", "download", "subscription", "feed", "profile",
         )
-        if (seg.isNotBlank() && seg.length <= 40 && seg.lowercase() !in generic) return seg
+        if (seg.isNotBlank() && seg.length <= 40 &&
+            seg.lowercase() !in generic && !looksLikeRandomId(seg)
+        ) {
+            return seg
+        }
 
         // 退到机场域名主体：https://webget.yfjc.xyz/api/... → "yfjc"
         val host = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
         val parts = host.split('.').filter { it.isNotBlank() }
         if (parts.size >= 2) {
             val name = parts[parts.size - 2]
-            if (name.length >= 2 && name.lowercase() !in generic) return name
+            if (name.length >= 2 && name.lowercase() !in generic && !looksLikeRandomId(name)) {
+                return name
+            }
         }
 
         val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
         return "订阅 $stamp"
+    }
+
+    /**
+     * 判断一段路径是不是无意义的随机 ID。
+     *
+     * 机场常见的订阅地址是 `/feed/<32位hash>`、`/api/v1/client/subscribe?token=<uuid>`，
+     * 这类末段直接拿来当订阅名，用户看到的是一串乱码，完全分不清是哪个机场。
+     * 识别出来后回退到域名主体（如 xm-pass.one → xm-pass）。
+     */
+    private fun looksLikeRandomId(seg: String): Boolean {
+        val s = seg.trim()
+        if (s.isEmpty()) return false
+        // 纯十六进制长串：MD5 / SHA 截断 / 订阅 ID
+        if (s.matches(Regex("(?i)^[0-9a-f]{16,}$"))) return true
+        // 标准 UUID
+        if (s.matches(Regex("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))) {
+            return true
+        }
+        // 纯数字长串
+        if (s.matches(Regex("^\\d{8,}$"))) return true
+        // 长且无分隔符的字母数字混排（如 52574b2852dc4da8d4a4f045753ada71）
+        if (s.length >= 20 && s.none { it == '-' || it == '_' }) {
+            val digits = s.count { it.isDigit() }
+            // 数字占比高、又没有常见分隔，基本可以断定是随机串而不是人起的名字
+            if (digits * 100 / s.length >= 30) return true
+        }
+        return false
     }
 
     /** 下载结果：归一化后的配置 + 可选的用量信息。 */

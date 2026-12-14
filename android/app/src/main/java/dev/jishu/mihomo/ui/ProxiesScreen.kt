@@ -90,10 +90,17 @@ fun ProxiesScreen(
         item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
             PageHeader(
                 title = "代理",
+                // 副标题带上当前订阅（机场）名：装了多个订阅时，
+                // 光看「N 个策略组」分不清现在用的是哪个机场的节点
                 subtitle = when {
                     !state.coreUp -> "内核未运行"
-                    state.running -> "${state.groups.size} 个策略组 · 已接管流量"
-                    else -> "${state.groups.size} 个策略组 · 未连接"
+                    else -> buildString {
+                        if (state.profileName.isNotBlank()) {
+                            append(state.profileName).append(" · ")
+                        }
+                        append("${state.groups.size} 个策略组")
+                        append(if (state.running) " · 已接管流量" else " · 未连接")
+                    }
                 },
                 modifier = Modifier.padding(vertical = 4.dp),
             ) {

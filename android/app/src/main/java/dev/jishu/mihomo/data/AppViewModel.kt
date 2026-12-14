@@ -296,6 +296,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             speedDown = if (vpnUp) spDown else 0L,
             lastError = err,
             startedAt = prefs.lastStartAt,
+            // 代理页顶部要标明这批节点来自哪个机场；多个订阅时否则分不清
+            profileName = _profiles.value
+                .firstOrNull { it.id == _activeProfileId.value }
+                ?.name
+                .orEmpty(),
         )
         _state.update { prev -> if (prev == next) prev else next }
     }

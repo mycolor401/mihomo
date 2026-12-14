@@ -97,4 +97,6 @@ data class UiState(
     /** 出口 IP 检测结果：null 未测，「检测失败」表示请求失败 */
     val exitIp: String? = null,
     val exitIpChecking: Boolean = false,
+    /** 当前启用的订阅（机场）名，代理页顶部用它标明「这些节点来自哪个机场」 */
+    val profileName: String = "",
 )
