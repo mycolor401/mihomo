@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.AppViewModel
 import dev.jishu.mihomo.data.ProfileMeta
 import dev.jishu.mihomo.data.UiState
+import dev.jishu.mihomo.data.UpdateChecker
 import dev.jishu.mihomo.data.formatBytes
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -399,6 +400,95 @@ fun SettingsScreen(
                             checkedTrackColor = scheme.primary,
                         ),
                     )
+                }
+            }
+        }
+
+        /* ---------- 版本更新 ---------- */
+        item(key = "update") {
+            val ctx = LocalContext.current
+            // 先取成局部变量：后面在 lambda 里要用，属性直接做智能转换不如局部变量稳
+            val progress = state.updateProgress
+            val apkPath = state.updateApkPath
+            val newVersion = state.updateVersion
+            val updErr = state.updateError
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("应用版本", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            // 顺序有讲究：错误优先于「发现新版本」——
+                            // 下载失败时 updateVersion 还在（供重试），不先判错误就会显示成一切正常
+                            when {
+                                progress != null ->
+                                    "正在下载 ${(progress * 100).toInt()}%"
+                                apkPath != null -> "下载完成，点右侧安装"
+                                updErr != null -> updErr
+                                newVersion != null -> "发现新版本 $newVersion"
+                                else -> "已是最新 · ${vm.appVersion}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                updErr != null -> scheme.error
+                                newVersion != null -> scheme.primary
+                                else -> scheme.onSurfaceVariant
+                            },
+                        )
+                    }
+
+                    when {
+                        progress != null -> {
+                            // 下载中：显示百分比，不再给按钮（避免重复点）
+                            Text(
+                                "${(progress * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.primary,
+                            )
+                        }
+
+                        apkPath != null -> {
+                            OutlinedButton(onClick = {
+                                // 先要「安装未知来源应用」授权，没有就跳去授权页
+                                if (!UpdateChecker.canInstall(ctx)) {
+                                    runCatching { ctx.startActivity(UpdateChecker.installPermissionIntent(ctx)) }
+                                        .onFailure { vm.showError("无法打开安装权限设置") }
+                                } else {
+                                    runCatching {
+                                        ctx.startActivity(
+                                            UpdateChecker.installIntent(ctx, java.io.File(apkPath)),
+                                        )
+                                    }.onFailure { vm.showError("无法拉起安装器：${it.message}") }
+                                }
+                            }) {
+                                Text("安装")
+                            }
+                        }
+
+                        newVersion != null -> {
+                            OutlinedButton(onClick = { vm.downloadUpdate() }) {
+                                Text(if (updErr != null) "重试" else "下载")
+                            }
+                        }
+
+                        else -> {
+                            OutlinedButton(onClick = { vm.checkUpdate() }, enabled = !state.busy) {
+                                Text("检查更新")
+                            }
+                        }
+                    }
+                }
+
+                // 有新版本时可以忽略掉，不必强留
+                if (newVersion != null && apkPath == null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { vm.dismissUpdate() }) {
+                            Text("暂不更新", color = scheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }

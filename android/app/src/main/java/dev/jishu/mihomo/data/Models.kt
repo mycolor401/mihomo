@@ -99,4 +99,12 @@ data class UiState(
     val exitIpChecking: Boolean = false,
     /** 当前启用的订阅（机场）名，代理页顶部用它标明「这些节点来自哪个机场」 */
     val profileName: String = "",
+    /** 自更新：发现的新版本号，null 表示没查过或已是最新 */
+    val updateVersion: String? = null,
+    /** 自更新：正在下载时为 0..1，null 表示没在下载 */
+    val updateProgress: Float? = null,
+    /** 自更新：下载好的 APK 路径，非空表示可以拉了安装 */
+    val updateApkPath: String? = null,
+    /** 自更新：错误提示（检查失败 / 下载失败 / 没给安装权限） */
+    val updateError: String? = null,
 )

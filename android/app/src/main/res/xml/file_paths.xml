@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  自更新安装 APK 时，FileProvider 要暴露的目录。
+  只开放 filesDir 下的 updates/ —— 装完就删的临时文件，不需要更宽的暴露面。
+-->
+<paths>
+    <files-path name="updates" path="updates/" />
+</paths>

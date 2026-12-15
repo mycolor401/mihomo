@@ -2,6 +2,7 @@ package dev.jishu.mihomo.data
 
 import android.app.Application
 import android.provider.Settings
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.jishu.mihomo.core.Core
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -92,6 +94,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val autoUpdate: Boolean get() = prefs.autoUpdate
     val dynamicColor: Boolean get() = prefs.dynamicColor
 
+    /** 当前安装的应用版本名（如 2.0.13），设置页展示用。 */
+    val appVersion: String get() = currentVersionName()
+
     private var tick = 0
 
     /** 实时速率的采样基准：上一次的累计流量与采样时刻，两次相减算出速率。 */
@@ -111,6 +116,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { autoUpdateIfNeeded() }
         // 内核启动超时守护：避免界面永远停在「内核启动中」
         viewModelScope.launch { bootWatchdog() }
+        // geo 数据（GeoSite.dat / geoip.metadb）：缺失时 GEOIP/GEOSITE 规则会被剥掉
+        viewModelScope.launch { ensureGeoData() }
+        // 自更新检查：发现新版本在设置页提示
+        viewModelScope.launch { checkUpdate() }
     }
 
     /** 若 CORE_BOOT_TIMEOUT 后内核仍未就绪，给出明确错误而不是一直转。 */
@@ -571,6 +580,97 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /* ---------- geo 数据 ---------- */
+
+    /**
+     * 确保 GeoSite.dat / geoip.metadb 存在且不过期。
+     *
+     * 这两个文件缺了的话，buildConfig 里的 stripGeoRules() 会把 GEOIP / GEOSITE
+     * 规则整段剥掉（日志：跳过 GEOIP 规则（缺 geo 数据文件）），分流退回
+     * 纯域名匹配 —— 国内 IP 没被域名规则覆盖就会绕道走代理，国外 IP 也可能直连。
+     *
+     * 下载完成且内核正在跑时重载一次配置，让被剥掉的规则立刻生效。
+     */
+    private suspend fun ensureGeoData() = withContext(Dispatchers.IO) {
+        val home = File(MihomoVpnService.homeDirOf(getApplication()))
+        val downloaded = runCatching { GeoDataManager.ensure(home) }.getOrDefault(false)
+        if (!downloaded) return@withContext
+
+        // 两种状态都要重载：
+        //  - 已连 VPN：重启隧道，让新下载的 geo 数据生效
+        //  - 未连 VPN：内核也已经装载过一份被剥掉 GEOIP/GEOSITE 的配置（看节点/测速用的），
+        //    不重载的话要等到下次连上才会用上完整规则
+        if (MihomoVpnService.active) {
+            Log.i(TAG, "geo 数据已更新，重启隧道让 GEOIP/GEOSITE 规则生效")
+            runCatching { restart() }
+        } else if (MihomoVpnService.starting) {
+            // 正在建隧道，别插手 —— 建网期间写配置会把隧道覆盖掉
+            Log.i(TAG, "geo 数据已更新，但隧道正在建立，交给下次装载生效")
+        } else {
+            Log.i(TAG, "geo 数据已更新，重载无 TUN 配置让规则生效")
+            runCatching { reloadWithoutTun() }
+        }
+    }
+
+    /* ---------- 自更新 ---------- */
+
+    /** 当前安装的版本名（如 2.0.13）。 */
+    private fun currentVersionName(): String = runCatching {
+        val ctx = getApplication<Application>()
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName.orEmpty()
+    }.getOrDefault("")
+
+    /**
+     * 检查新版本。查到就写进 state，由设置页展示「有新版本」入口。
+     *
+     * 抓不到（断网 / GitHub 限流 / 解析失败）就静默跳过，不打扰用户 ——
+     * 更新提示不是核心功能，失败不该弹错误。
+     */
+    fun checkUpdate() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val latest = UpdateChecker.latest() ?: return@launch
+            val current = currentVersionName()
+            if (current.isBlank() || !UpdateChecker.isNewer(latest.version, current)) {
+                _state.update { it.copy(updateVersion = null) }
+                return@launch
+            }
+            _state.update { it.copy(updateVersion = latest.version, updateError = null) }
+        }
+    }
+
+    /** 下载新版本 APK。下载完成后 state.updateApkPath 非空，UI 据此提示安装。 */
+    fun downloadUpdate() {
+        val s = _state.value
+        if (s.updateVersion == null || s.updateProgress != null) return
+        _state.update { it.copy(updateProgress = 0f, updateError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val info = UpdateChecker.latest()
+            if (info == null) {
+                _state.update { it.copy(updateProgress = null, updateError = "获取版本信息失败") }
+                return@launch
+            }
+            val apk = UpdateChecker.download(getApplication(), info.apkUrl) { done, total ->
+                if (total > 0) {
+                    _state.update { it.copy(updateProgress = (done * 100 / total) / 100f) }
+                }
+            }
+            if (apk == null) {
+                _state.update { it.copy(updateProgress = null, updateError = "下载失败，检查网络后重试") }
+            } else {
+                _state.update {
+                    it.copy(updateProgress = null, updateApkPath = apk.absolutePath)
+                }
+            }
+        }
+    }
+
+    /** 用户点了「取消更新」或安装完，清掉状态。 */
+    fun dismissUpdate() {
+        _state.update {
+            it.copy(updateVersion = null, updateProgress = null, updateApkPath = null, updateError = null)
+        }
+    }
+
     private suspend fun autoUpdateIfNeeded() {
         if (!prefs.autoUpdate) return
         val id = prefs.activeProfileId ?: return
@@ -756,6 +856,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissHint() = _state.update { it.copy(importHint = null) }
 
     companion object {
+        private const val TAG = "AppViewModel"
         private const val POLL_INTERVAL = 2000L
         /** 速率采样的有效间隔区间：太短会被抖动放大，太长（断线回来）算出来没意义 */
         private const val MIN_SAMPLE_GAP = 200L
