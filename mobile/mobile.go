@@ -662,11 +662,15 @@ func Home() string {
 // sanitizeGroups 收敛 proxy-groups / proxy-providers 的健康检查参数。
 //
 // 机场订阅常把 url-test 的 interval 写成 86400（整整 24 小时才测一次），
-// fallback 写成 7200；url 又用 http://。明文 HTTP 的 generate_204 会被机场
-// 拿来劫持测速，或者不兼容重复 HEAD 请求，健康检查把好节点误判成 dead
-// （内核日志 alive:false delay:65535）—— 表现就是「连上了却时不时卡死、
-// 得手动去换节点」。这里统一：url 升 HTTPS、interval 收到 5 分钟内、
-// url-test 补 tolerance，让选择器能及时跟随节点真实质量。
+// fallback 写成 7200 —— 节点死了也永远不重测。更要命的是内核 groupOption
+// 默认 Lazy: true：最近没流量时健康检查整段跳过，空闲回来后节点状态全是旧的，
+// url-test 抱着死节点不放，首包必然 i/o timeout（用户表现：连着的，
+// 过一会儿打开外网 App 显示「连接中」，几秒后才刷出来）。
+//
+// 这里统一：lazy 关掉、interval 收到 120 秒内、timeout 收到 3 秒、
+// url-test 补 tolerance，让选择器始终跟着节点真实质量走。
+// 注意 url 不再擅自升 HTTPS —— 实测 gstatic 的 HTTPS 反而慢到 6 秒、
+// 甚至 SSL_ERROR_SYSCALL，而 apple 的 HTTP 稳定 0.1 秒。
 func sanitizeGroups(doc map[string]any) {
 	if groups, ok := doc["proxy-groups"].([]any); ok {
 		for _, g := range groups {
@@ -697,23 +701,44 @@ func sanitizeHealthCheck(m map[string]any) {
 		return
 	}
 
-	// url 升级 HTTPS：只动已知的公共测速地址，别把用户自建的非 TLS 服务改坏。
-	if u, ok := m["url"].(string); ok && strings.HasPrefix(strings.ToLower(u), "http://") {
-		if strings.Contains(u, "generate_204") || strings.Contains(u, "gstatic.com") {
-			m["url"] = "https://" + u[len("http://"):]
-		}
+	// 关闭 lazy —— 这是「空闲后首包卡几秒」的根因。
+	//
+	// 内核 parser.go 里 groupOption 默认 Lazy: true，healthcheck.go 的判定是：
+	//     if !hc.lazy || since(lastTouch) < hc.interval { hc.check() }
+	// 也就是「最近没有流量就整段跳过健康检查」（日志：Skip once health check ...）。
+	// 空闲一段时间后，节点存活状态全部过期，url-test 仍抱着早就死了的节点；
+	// 用户回来时首包发往死节点 → dial tcp ...: i/o timeout → 几秒后才切走。
+	// 关掉 lazy 让健康检查照常跑，节点状态始终是新的。
+	if probe {
+		m["lazy"] = false
 	}
 
-	// interval 收敛到 [60, 600] 秒。86400 那种一天一次等于永不重测。
+	// interval 收敛到 [60, 120] 秒。86400 那种一天一次等于永不重测；
+	// 原来放到 300 秒，切网络后死节点要挂 5 分钟才被踢掉，太久。
 	if iv, ok := asInt(m["interval"]); ok {
-		if iv > 600 {
-			m["interval"] = 300
+		if iv > 120 {
+			m["interval"] = 120
 		} else if iv < 60 {
 			m["interval"] = 60
 		}
 	} else if probe {
-		m["interval"] = 300
+		m["interval"] = 120
 	}
+
+	// 测速超时显式收紧到 3 秒。内核默认 5000ms，死节点要 5 秒才判失败，
+	// 期间连接一直挂着 —— 用户感知就是「一直连接中」。
+	if probe {
+		if tv, ok := asInt(m["timeout"]); !ok || tv <= 0 || tv > 3000 {
+			m["timeout"] = 3000
+		}
+	}
+
+	// 不再擅自把 http:// 测速地址升级成 https://。
+	// 实测（本机经内核 mixed 端口，HEAD 各 3 次）：
+	//     apple   HTTP  -> 200  0.10~0.12s   稳定最快
+	//     gstatic HTTP  -> 204  0.23~1.03s
+	//     gstatic HTTPS -> 204  6.06s / 一次 SSL_ERROR_SYSCALL
+	// 盲目升 HTTPS 反而把能用的地址改慢甚至改坏，所以保留原样。
 
 	// url-test 补 tolerance，延迟小幅抖动时不至于频繁切换节点。
 	if lower == "url-test" {
