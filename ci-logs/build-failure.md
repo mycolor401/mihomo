@@ -1,19 +1,19 @@
-# build 失败 @ 2026-12-15T15:48:44Z
+# build 失败 @ 2026-12-15T17:05:33Z
 
-- commit: ee2a9386180773f76830fa8996162fae8f8461a8
-- run: 49579059190
+- commit: f7a39d7bb0826b08a7fe3526a180abfdc33c9dde
+- run: 49595739181
 - go: go version go1.26.11 linux/amd64
 - sdk: /usr/local/lib/android/sdk
 - ndk: /usr/local/lib/android/sdk/ndk/27.3.13750724
 
 ## 步骤轨迹（最后一行 = 卡住的位置）
 ```
-STEP sdk-env 15:41:33
-STEP ndk 15:41:33
-STEP gomobile-install 15:41:33
-STEP go-get-tool 15:41:42
-STEP bind 15:41:43
-STEP unit-test 15:43:26
+STEP sdk-env 16:58:25
+STEP ndk 16:58:26
+STEP gomobile-install 16:58:26
+STEP go-get-tool 16:58:33
+STEP bind 16:58:34
+STEP unit-test 17:00:16
 ```
 
 ## /tmp/sdk-probe.log
@@ -233,5 +233,5 @@ go: upgraded golang.org/x/tools v0.24.0 => v0.54.0
 > Run with --scan to get full insights.
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 5m 17s
+BUILD FAILED in 5m 16s
 ```
