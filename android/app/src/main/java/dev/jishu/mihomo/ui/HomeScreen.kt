@@ -91,6 +91,9 @@ fun HomeScreen(
                 mode = state.mode,
                 splitMode = state.splitMode,
                 splitPackages = state.splitPackages,
+                // 已运行时长放这里：它是「连接状态」的一部分，和状态环看同一眼就够，
+                // 塞在流量卡里既不合语义、也让那张卡显得杂乱
+                startedAt = state.startedAt,
                 onToggle = onToggle,
                 onRetry = onRetryBoot,
             )
@@ -144,21 +147,6 @@ fun HomeScreen(
                         sub = if (state.running) "${formatBytes(state.speedDown)}/s" else null,
                     )
                     StatCell("连接", state.traffic.connections.toString(), Modifier.weight(1f))
-                }
-                // 运行时长只在真的接管流量后才有意义：数据来自 prefs.lastStartAt，
-                // 由 VpnService 在隧道建好的那一刻写入，不是 UI 自己起表。
-                if (state.running && state.startedAt > 0) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        CardLabel("已运行")
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            formatDuration(System.currentTimeMillis() - state.startedAt),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
                 }
 
                 // 出口 IP：用来确认流量到底有没有从节点出去。
@@ -263,6 +251,8 @@ private fun StatusCard(
     mode: String,
     splitMode: String,
     splitPackages: String,
+    /** 隧道建立时刻（毫秒）。只在 running 且 > 0 时显示已运行时长 */
+    startedAt: Long = 0L,
     onToggle: () -> Unit,
     onRetry: () -> Unit = {},
 ) {
@@ -310,6 +300,20 @@ private fun StatusCard(
                     color = if (error != null) scheme.onErrorContainer else scheme.onSurfaceVariant,
                     maxLines = 3,
                 )
+
+                // 已运行时长：接在状态文案下面，和状态环看同一眼就够。
+                // 只在真的接管流量后才有意义 —— startedAt 由 VpnService 在隧道
+                // 建好的那一刻写入 prefs，不是 UI 自己起表。
+                if (running && startedAt > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "已运行 " + formatDuration(System.currentTimeMillis() - startedAt),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.primary,
+                        maxLines = 1,
+                    )
+                }
 
                 // 内核起不来时给一个明确的重试入口，而不是让用户干等
                 if (error != null && !coreUp && !connecting) {
