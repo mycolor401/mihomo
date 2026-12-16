@@ -1,19 +1,19 @@
-# build 失败 @ 2026-12-16T13:54:49Z
+# build 失败 @ 2026-12-16T14:51:04Z
 
-- commit: 9a6dcf467180a113f844f3a6cd921d410247042b
-- run: 49812048008
+- commit: 73da12247e2bf1fb8045e51562dae8300af4c3ca
+- run: 49823979738
 - go: go version go1.26.11 linux/amd64
 - sdk: /usr/local/lib/android/sdk
 - ndk: /usr/local/lib/android/sdk/ndk/27.3.13750724
 
 ## 步骤轨迹（最后一行 = 卡住的位置）
 ```
-STEP sdk-env 13:50:46
-STEP ndk 13:50:46
-STEP gomobile-install 13:50:46
-STEP go-get-tool 13:50:56
-STEP bind 13:50:57
-STEP unit-test 13:53:16
+STEP sdk-env 14:48:02
+STEP ndk 14:48:02
+STEP gomobile-install 14:48:02
+STEP go-get-tool 14:48:10
+STEP bind 14:48:12
+STEP unit-test 14:49:56
 ```
 
 ## /tmp/sdk-probe.log
@@ -104,10 +104,10 @@ Daemon will be stopped at the end of the build
 > Task :app:mapDebugSourceSetPaths
 > Task :app:generateDebugResources
 > Task :app:packageDebugResources
-> Task :app:mergeDebugResources
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
 > Task :app:parseDebugLocalResources
+> Task :app:mergeDebugResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
@@ -117,17 +117,23 @@ Daemon will be stopped at the end of the build
 > Task :app:processDebugResources
 
 > Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:674:15 Too many arguments for 'fun download(ctx: Context, url: String, onProgress: (Long, Long) -> Unit = ..., mixedPort: Int = ...): File?'.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:674:17 Cannot infer type for this parameter. Please specify it explicitly.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:674:23 Cannot infer type for this parameter. Please specify it explicitly.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:675:27 'operator' modifier is required on 'FirNamedFunctionSymbol kotlin/compareTo' in 'compareTo'.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:676:68 None of the following candidates is applicable:
-fun BigDecimal.times(other: BigDecimal): BigDecimal
-fun BigInteger.times(other: BigInteger): BigInteger
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:676:83 None of the following candidates is applicable:
-fun BigDecimal.div(other: BigDecimal): BigDecimal
-fun BigInteger.div(other: BigInteger): BigInteger
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1797429202320.json
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:9 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:12 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:13 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:29 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:30 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:36 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:38 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:45 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:46 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:48 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:53 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:67 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:68 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:75 Syntax error: Expecting member declaration.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:75 Function declaration must have a name.
+e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:77 Suspend function 'suspend fun reloadWithoutTun(): Unit' should be called only from a coroutine or another suspend function.
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1797432599849.json
 
 FAILURE: Build failed with an exception.
 
@@ -142,6 +148,6 @@ Execution failed for task ':app:compileDebugKotlin'.
 > Run with --scan to get full insights.
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 1m 32s
+BUILD FAILED in 1m 7s
 16 actionable tasks: 16 executed
 ```
