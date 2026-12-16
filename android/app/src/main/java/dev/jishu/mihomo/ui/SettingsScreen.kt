@@ -445,7 +445,7 @@ fun SettingsScreen(
             }
         }
 
-        /* ---------- 版本更新 ---------- */
+        /* ---------- 应用版本 + 关于（合成一张卡） ---------- */
         item(key = "update") {
             val ctx = LocalContext.current
             // 先取成局部变量：后面在 lambda 里要用，属性直接做智能转换不如局部变量稳
@@ -531,12 +531,12 @@ fun SettingsScreen(
                         }
                     }
                 }
-            }
-        }
 
-        /* ---------- 关于 ---------- */
-        item(key = "about") {
-            SectionCard {
+                // 作者与内核版本并进同一张卡：都是「关于这个 App」的静态信息，
+                // 单独再占一张卡只是多一行留白
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = scheme.outlineVariant)
+                Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(
                         "作者",

@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,7 +54,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,6 +97,10 @@ fun ProxiesScreen(
     var query by rememberSaveable { mutableStateOf("") }
     // 搜索框平时收成一个图标，点开才展开输入条 —— 常驻一个大输入框太占地方
     var searching by rememberSaveable { mutableStateOf(false) }
+    // 点放大镜后要立刻拉起键盘：靠 FocusRequester 在输入框进组合时抢焦点，
+    // 「是否还需要自动聚焦」用一次性标记控制，避免滚出去再滚回来又弹一次键盘
+    val focusRequester = remember { FocusRequester() }
+    var needFocus by remember { mutableStateOf(false) }
     val keyword = query.trim()
 
     val expandSnapshot = expanded.toMap()
@@ -154,8 +162,19 @@ fun ProxiesScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                 }
-                // 搜索收成一个图标：常驻输入框太占地方，点开才展开
-                IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                // 搜索收成一个图标。点它一步到位：展开输入条 + 自动聚焦并弹出键盘，
+                // 不用再让用户多点一次输入框
+                IconButton(
+                    onClick = {
+                        if (searching) {
+                            searching = false
+                            query = ""
+                        } else {
+                            searching = true
+                            needFocus = true
+                        }
+                    },
+                ) {
                     Icon(
                         if (searching) Icons.Default.Close else Icons.Default.Search,
                         contentDescription = if (searching) "关闭搜索" else "搜索节点",
@@ -176,10 +195,20 @@ fun ProxiesScreen(
         // 输入时下方直接跨组平铺匹配到的节点（见 rows 的 keyword 分支）。
         if (searching) {
             item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
+                // 输入框一进组合就抢焦点并拉起键盘 —— 点放大镜那一下就要能打字，
+                // 不该让用户再点一次输入框。needFocus 用完即清，避免滚回来又弹键盘
+                val keyboard = LocalSoftwareKeyboardController.current
+                LaunchedEffect(needFocus) {
+                    if (needFocus) {
+                        needFocus = false
+                        runCatching { focusRequester.requestFocus() }
+                        runCatching { keyboard?.show() }
+                    }
+                }
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                     placeholder = {
                         Text(
                             "搜索节点",

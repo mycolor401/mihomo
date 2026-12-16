@@ -51,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -315,22 +314,15 @@ private fun GlassBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            // 留白必须大于阴影扩散范围：之前是 10dp 而阴影 18dp，
-            // 超出部分被外框裁掉，在底栏上方压出一条横贯整屏的直线。
             .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
-                .shadow(
-                    // 6dp 的阴影在 14dp 留白内能完整散开，不再被裁出硬边
-                    elevation = 6.dp,
-                    shape = barShape,
-                    clip = false,
-                    ambientColor = scheme.primary.copy(alpha = 0.35f),
-                    spotColor = Color.Black.copy(alpha = 0.5f),
-                )
+                // 不用 shadow：任何 elevation 都会在底栏上方压出一条贯穿整屏的暗带，
+                // 用户看到的就是「一条横线」。实测像素：栏顶往上约 28px 内亮度由 248 掉到 240。
+                // 层次改由渐变面 + 高光描边承担，玻璃的「浮起」感靠边缘亮线就够。
                 .clip(barShape)
                 .background(surfaceBrush)
                 .border(1.dp, borderBrush, barShape),
