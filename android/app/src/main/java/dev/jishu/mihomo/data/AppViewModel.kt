@@ -754,7 +754,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         Core.setDnsPreset(value)
         if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
     }
-        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
 
     /**
      * 切换内核混合代理端口。
