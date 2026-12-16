@@ -667,15 +667,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // 本应用被 addDisallowedApplication 排除在 VPN 外，直连 GitHub 很慢；
             // 优先走内核 mixed-port（机场线路），代理不可用再让下载器自己回退直连。
             val mixedPort = api().call("/configs").obj()?.int("mixed-port") ?: DEFAULT_MIXED_PORT
+            // onProgress 必须具名传：混合用了具名参数后，括号外尾随 lambda 无处安放
+            // （函数最后一个参数是 mixedPort: Int，不是函数类型，Kotlin 不会把它当尾随 lambda）
             val apk = UpdateChecker.download(
                 ctx = getApplication(),
                 url = info.apkUrl,
+                onProgress = { done, total ->
+                    if (total > 0) {
+                        _state.update { it.copy(updateProgress = (done * 100 / total) / 100f) }
+                    }
+                },
                 mixedPort = mixedPort,
-            ) { done, total ->
-                if (total > 0) {
-                    _state.update { it.copy(updateProgress = (done * 100 / total) / 100f) }
-                }
-            }
+            )
             if (apk == null) {
                 _state.update { it.copy(updateProgress = null, updateError = "下载失败，检查网络后重试") }
             } else {
