@@ -94,7 +94,7 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
 
-        SettingGroupLabel("订阅")
+        item(key = "label_sub") { SettingGroupLabel("订阅") }
         /* ---------- 添加订阅（唯一的主操作） ---------- */
         item(key = "sub") {
             SectionCard {
@@ -182,7 +182,7 @@ fun SettingsScreen(
             }
         }
 
-        SettingGroupLabel("分流")
+        item(key = "label_split") { SettingGroupLabel("分流") }
         /* ---------- 分流 ---------- */
         item(key = "split") {
             SectionCard(modifier = Modifier.clickable { onOpenApps() }) {
@@ -220,7 +220,7 @@ fun SettingsScreen(
             }
         }
 
-        SettingGroupLabel("连接与启动")
+        item(key = "label_sys") { SettingGroupLabel("连接与启动") }
         /* ---------- 常规：开机自启 ---------- */
         item(key = "general") {
             SectionCard {
@@ -415,7 +415,7 @@ fun SettingsScreen(
             }
         }
 
-        SettingGroupLabel("其他")
+        item(key = "label_other") { SettingGroupLabel("其他") }
         /* ---------- 外观（一项） ---------- */
         item(key = "appearance") {
             SectionCard {
