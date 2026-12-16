@@ -97,6 +97,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** DNS 预设："system"（国内公共 DNS 明文）/ "doh"（国内 DoH 加密） */
     val dnsPreset: String get() = prefs.dnsPreset
 
+    /** 内核混合代理端口（默认 7890，可改以避免和 FlClash 等抢端口） */
+    val mixedPort: Int get() = prefs.mixedPort
+
     /** 当前安装的应用版本名（如 2.0.13），设置页展示用。 */
     val appVersion: String get() = currentVersionName()
 
@@ -182,6 +185,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "127.0.0.1:$port",
                 prefs.mode,
                 prefs.dnsPreset,
+                prefs.mixedPort,
             )
             _state.update { it.copy(coreError = null) }
         } catch (t: Throwable) {
@@ -210,6 +214,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "127.0.0.1:$port",
                 prefs.mode,
                 prefs.dnsPreset,
+                prefs.mixedPort,
             )
             _state.update { it.copy(coreError = null) }
         } catch (t: Throwable) {
@@ -353,7 +358,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun fetchExitIp(): String? {
         // mixed-port 以内核实际配置为准；读不到再用默认值
-        val port = api().call("/configs").obj()?.int("mixed-port") ?: DEFAULT_MIXED_PORT
+        val port = api().call("/configs").obj()?.int("mixed-port") ?: prefs.mixedPort
         if (port <= 0) return null
 
         val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
@@ -666,7 +671,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             // 本应用被 addDisallowedApplication 排除在 VPN 外，直连 GitHub 很慢；
             // 优先走内核 mixed-port（机场线路），代理不可用再让下载器自己回退直连。
-            val mixedPort = api().call("/configs").obj()?.int("mixed-port") ?: DEFAULT_MIXED_PORT
+            // 端口以内核实际配置为准；接口读不到时回退用户设置值（不是写死的 7890 ——
+            // 用户把端口改成 7891 后，写死的默认值会连到别人占着的端口上）。
+            val proxyPort = api().call("/configs").obj()?.int("mixed-port") ?: prefs.mixedPort
             // onProgress 必须具名传：混合用了具名参数后，括号外尾随 lambda 无处安放
             // （函数最后一个参数是 mixedPort: Int，不是函数类型，Kotlin 不会把它当尾随 lambda）
             val apk = UpdateChecker.download(
@@ -677,7 +684,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         _state.update { it.copy(updateProgress = (done * 100 / total) / 100f) }
                     }
                 },
-                mixedPort = mixedPort,
+                mixedPort = proxyPort,
             )
             if (apk == null) {
                 _state.update { it.copy(updateProgress = null, updateError = "下载失败，检查网络后重试") }
@@ -746,6 +753,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.dnsPreset = value
         Core.setDnsPreset(value)
         if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+    }
+        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+
+    /**
+     * 切换内核混合代理端口。
+     *
+     * 必须重载内核才生效 —— mixed-port 是配置装配阶段写进配置的。
+     * 端口范围 1024..65535：1024 以下要 root，超出 65535 无效。
+     * 校验失败返回 false，让界面把输入框还原成旧值，而不是静默吞掉。
+     */
+    fun setMixedPort(port: Int): Boolean {
+        if (port !in 1024..65535) return false
+        if (prefs.mixedPort == port) return true
+        prefs.mixedPort = port
+        Core.setMixedPort(port)
+        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+        return true
     }
 
     fun setLogLevel(level: Int) {
@@ -900,7 +924,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         /** 速率采样的有效间隔区间：太短会被抖动放大，太长（断线回来）算出来没意义 */
         private const val MIN_SAMPLE_GAP = 200L
         private const val MAX_SAMPLE_GAP = 10_000L
-        private const val DEFAULT_MIXED_PORT = 7890
         private const val EXIT_IP_URL = "https://api.ipify.org"
         /** Settings.Secure 里的系统级 VPN 配置项名，官方无常量，只能写字面量 */
         private const val ALWAYS_ON_VPN_APP = "always_on_vpn_app"

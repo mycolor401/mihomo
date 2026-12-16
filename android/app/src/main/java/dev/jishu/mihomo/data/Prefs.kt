@@ -17,6 +17,11 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_DNS_PRESET, "system") ?: "system"
         set(value) = sp.edit().putString(KEY_DNS_PRESET, value).apply()
 
+    /** 内核 HTTP/SOCKS 混合代理端口。默认 7890，可改以避免和 FlClash 等抢端口。 */
+    var mixedPort: Int
+        get() = sp.getInt(KEY_MIXED_PORT, 7890)
+        set(value) = sp.edit().putInt(KEY_MIXED_PORT, value).apply()
+
     var mtu: Int
         get() = sp.getInt(KEY_MTU, 9000)
         set(value) = sp.edit().putInt(KEY_MTU, value).apply()
@@ -106,5 +111,6 @@ class Prefs(context: Context) {
         private const val KEY_LAST_UPDATE = "last_update_at"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_DNS_PRESET = "dns_preset"
+        private const val KEY_MIXED_PORT = "mixed_port"
     }
 }

@@ -103,8 +103,10 @@ object Core {
         controller: String,
         mode: String,
         dnsPreset: String,
+        mixedPort: Int,
     ) {
         setDnsPreset(dnsPreset)
+        setMixedPort(mixedPort)
         load(configPath, tunFd, stack, mtu, secret, splitMode, packages, controller, mode)
     }
 
@@ -125,6 +127,15 @@ object Core {
      */
     fun setDnsPreset(preset: String) {
         runCatching { Go.setDnsPreset(preset) }
+    }
+
+    /**
+     * 设置内核混合代理端口（0 = 沿用配置里的值）。
+     *
+     * 同 setDnsPreset：只在配置装配阶段读一次，必须在 load 之前调用。
+     */
+    fun setMixedPort(port: Int) {
+        runCatching { Go.setMixedPort(port) }
     }
 
     /** 返回 null 表示配置合法，否则返回错误文本。 */

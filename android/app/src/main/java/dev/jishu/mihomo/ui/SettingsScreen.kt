@@ -410,6 +410,9 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = scheme.onSurfaceVariant,
                         )
+
+                        Spacer(Modifier.height(16.dp))
+                        PortEditor(vm = vm)
                     }
                 }
             }
@@ -608,6 +611,53 @@ private fun MtuEditor(vm: AppViewModel) {
             Text("应用")
         }
     }
+}
+
+/** 混合代理端口编辑：需要本地输入状态，所以单独抽出来（跟 MtuEditor 同款）。 */
+@Composable
+private fun PortEditor(vm: AppViewModel) {
+    val scheme = MaterialTheme.colorScheme
+    var text by rememberSaveable { mutableStateOf(vm.mixedPort.toString()) }
+    // 校验失败的提示；成功后清空
+    var err by rememberSaveable { mutableStateOf<String?>(null) }
+
+    Text("混合端口", style = MaterialTheme.typography.bodyMedium)
+    Spacer(Modifier.height(6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = {
+                text = it.filter(Char::isDigit).take(5)
+                err = null
+            },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            isError = err != null,
+        )
+        Spacer(Modifier.width(10.dp))
+        Button(
+            onClick = {
+                val p = text.toIntOrNull()
+                if (p == null || !vm.setMixedPort(p)) {
+                    err = "端口范围 1024–65535"
+                    text = vm.mixedPort.toString()
+                } else {
+                    err = null
+                    text = vm.mixedPort.toString()
+                }
+            },
+            enabled = text.toIntOrNull() != null,
+        ) {
+            Text("应用")
+        }
+    }
+    Spacer(Modifier.height(4.dp))
+    Text(
+        err ?: "HTTP/SOCKS 混合代理端口，默认 7890。和 FlClash 等同时用时改成别的（如 7891）避免冲突",
+        style = MaterialTheme.typography.labelSmall,
+        color = if (err != null) scheme.error else scheme.onSurfaceVariant,
+    )
 }
 
 /** 单个订阅：名称 + 用量 + 三个操作。 */

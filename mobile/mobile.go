@@ -52,6 +52,11 @@ var (
 	// 用包级变量而不是给 Load 加参数：gomobile 绑定签名一改，
 	// Kotlin 侧每个调用点都得跟着动，而这是个纯本地偏好。
 	dnsPreset string
+
+	// mixed-port：内核 HTTP/SOCKS 混合代理端口。
+	// 0 = 不覆盖（沿用配置里的值）；>0 = buildConfig 强制写入。
+	// 同 dnsPreset 用包级变量，避免改 gomobile 绑定签名。
+	mixedPort int32
 )
 
 // 日志文件上限：超过就截断，避免跨重启无限累积（历史踩过 16MB 的坑）。
@@ -69,6 +74,19 @@ func SetDnsPreset(preset string) {
 		dnsPreset = "doh"
 	default:
 		dnsPreset = "system"
+	}
+}
+
+// SetMixedPort 设置内核 HTTP/SOCKS 混合代理端口。
+// 0 = 不覆盖，沿用配置里的 mixed-port；>0 = buildConfig 强制写入该值。
+// 在 Load 之前调用（与 SetDnsPreset 一样，只在配置装配阶段读一次）。
+func SetMixedPort(port int32) {
+	mu.Lock()
+	defer mu.Unlock()
+	if port >= 1024 && port <= 65535 {
+		mixedPort = port
+	} else {
+		mixedPort = 0
 	}
 }
 
@@ -308,6 +326,11 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 		controller = DefaultController
 	}
 	doc["external-controller"] = controller
+	// mixed-port 由用户在设置里指定时强制覆盖（避免和 FlClash 等抢 7890）。
+	// 0 = 沿用订阅/默认配置里的值。
+	if mixedPort > 0 {
+		doc["mixed-port"] = int(mixedPort)
+	}
 	if secret != "" {
 		doc["secret"] = secret
 	} else {
