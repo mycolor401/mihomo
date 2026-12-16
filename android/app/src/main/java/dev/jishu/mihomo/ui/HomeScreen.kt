@@ -27,6 +27,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -151,7 +156,7 @@ fun HomeScreen(
 
                 // 出口 IP：用来确认流量到底有没有从节点出去。
                 // 必须经内核代理端口请求，否则测到的只是本机宽带 IP。
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(18.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     CardLabel("出口 IP")
                     Spacer(Modifier.weight(1f))
@@ -258,6 +263,17 @@ private fun StatusCard(
 ) {
     val scheme = MaterialTheme.colorScheme
 
+    // 自己走一个秒级时钟：已运行时长用 System.currentTimeMillis() 现算，
+    // 但 Composable 只在重组时重算 —— 轮询在 state 无变化时短路，不会重组，
+    // 于是时长会「卡住」。这里每秒推进一次 now，强制这一行重新计算。
+    var now by mutableLongStateOf(System.currentTimeMillis())
+    LaunchedEffect(running, startedAt) {
+        while (running && startedAt > 0) {
+            delay(1000L)
+            now = System.currentTimeMillis()
+        }
+    }
+
     val container = when {
         error != null -> scheme.errorContainer.copy(alpha = 0.45f)
         running -> scheme.primaryContainer.copy(alpha = 0.42f)
@@ -307,7 +323,7 @@ private fun StatusCard(
                 if (running && startedAt > 0) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "已运行 " + formatDuration(System.currentTimeMillis() - startedAt),
+                        "已运行 " + formatDuration(now - startedAt),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
                         color = scheme.primary,
