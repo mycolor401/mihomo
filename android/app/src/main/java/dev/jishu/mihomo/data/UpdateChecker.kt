@@ -13,12 +13,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.io.RandomAccessFile
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 应用自更新：查 GitHub Release → 下载 APK → 拉起系统安装器。
@@ -107,95 +104,70 @@ object UpdateChecker {
      *
      * @return 下载好的文件，失败返回 null
      */
-    fun download(ctx: Context, url: String, onProgress: (Long, Long) -> Unit = { _, _ -> }): File? {
+    fun download(
+        ctx: Context,
+        url: String,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+        /** 内核 mixed-port。>0 时优先走代理；代理不可用再回退直连。 */
+        mixedPort: Int = 0,
+    ): File? {
         val dir = File(ctx.filesDir, "updates").apply { mkdirs() }
         val target = File(dir, "update.apk")
         val part = File(dir, "update.apk.part")
-        val doneBytes = AtomicLong(0L)
-        val aborted = AtomicBoolean(false)
 
-        return runCatching {
-            if (part.exists()) part.delete()
-
-            // 探测：带 Range: bytes=0-0 发 HEAD。206 + Content-Range 即支持分段。
-            val probeReq = Request.Builder().url(url)
-                .header("User-Agent", "Chuanyun-Android")
-                .header("Range", "bytes=0-0")
-                .head().build()
-            val (total, ranged) = http.newCall(probeReq).execute().use { resp ->
-                val cr = resp.header("Content-Range")
-                val fromCr = cr?.substringAfterLast('/')?.toLongOrNull() ?: 0L
-                val len = fromCr.takeIf { it > 0 }
-                    ?: resp.body?.contentLength()?.takeIf { it > 0 }
-                    ?: resp.header("Content-Length")?.toLongOrNull()
-                    ?: 0L
-                len to (resp.code == 206 || cr != null)
+        val clients = buildList {
+            if (mixedPort > 0) {
+                val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", mixedPort))
+                add(
+                    OkHttpClient.Builder()
+                        .proxy(proxy)
+                        .connectTimeout(6, TimeUnit.SECONDS)
+                        .readTimeout(60, TimeUnit.SECONDS)
+                        .retryOnConnectionFailure(false)
+                        .build(),
+                )
             }
-            if (total <= 0L) return null
+            add(http)
+        }
 
-            // 预占文件大小，之后各段只写自己的区间，不会互相覆盖
-            RandomAccessFile(part, "rw").use { it.setLength(total) }
-
-            // 4 段并发：手机到 GitHub 的链路单连接常跑不满带宽，4 段足够又不至于触发限流
-            val parts = if (ranged && total >= 2L * 1024 * 1024) 4 else 1
-            val chunk = total / parts
-            val pool = Executors.newFixedThreadPool(parts)
-            val latch = CountDownLatch(parts)
-
-            for (i in 0 until parts) {
-                val from = i * chunk
-                val to = if (i == parts - 1) total - 1L else (i + 1) * chunk - 1L
-                pool.execute {
-                    try {
-                        val req = Request.Builder().url(url)
-                            .header("User-Agent", "Chuanyun-Android")
-                            .apply { if (parts > 1) header("Range", "bytes=$from-$to") }
-                            .build()
-                        http.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) {
-                                aborted.set(true)
-                                return@use
-                            }
-                            val input = resp.body?.byteStream() ?: run {
-                                aborted.set(true)
-                                return@use
-                            }
-                            // 每段独立开一个 RandomAccessFile：seek 是实例状态，
-                            // 多个线程共用一个会互相改写入位置导致串段
-                            RandomAccessFile(part, "rw").use { raf ->
-                                raf.seek(from)
-                                val buf = ByteArray(64 * 1024)
-                                var pos = from
-                                while (!aborted.get()) {
-                                    val n = input.read(buf)
-                                    if (n <= 0) break
-                                    raf.write(buf, 0, n)
-                                    pos += n
-                                    doneBytes.addAndGet(n.toLong())
-                                    onProgress(doneBytes.get(), total)
-                                }
+        for ((idx, client) in clients.withIndex()) {
+            val viaProxy = idx < clients.size - 1 && mixedPort > 0
+            runCatching {
+                if (part.exists()) part.delete()
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Chuanyun-Android")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        Log.w(TAG, "下载 APK HTTP ${resp.code}（${if (viaProxy) "代理" else "直连"}）")
+                        return@runCatching null
+                    }
+                    val body = resp.body ?: return@runCatching null
+                    val total = body.contentLength().takeIf { it > 0 } ?: 0L
+                    var done = 0L
+                    body.byteStream().use { input ->
+                        part.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                done += n
+                                onProgress(done, total)
                             }
                         }
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "分段下载失败 part=$i", t)
-                        aborted.set(true)
-                    } finally {
-                        latch.countDown()
                     }
+                    if (done <= 0L || (total > 0L && done < total)) return@runCatching null
                 }
-            }
-
-            // 死等有风险：网络挂起时给一个上限，超时按失败处理
-            val finished = latch.await(15, TimeUnit.MINUTES)
-            pool.shutdownNow()
-            if (!finished || aborted.get() || doneBytes.get() != total || part.length() != total) {
-                return null
-            }
-
-            if (target.exists()) target.delete()
-            if (!part.renameTo(target)) return null
-            target
-        }.onFailure { Log.w(TAG, "下载 APK 异常", it) }.getOrNull()
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) return@runCatching null
+                target
+            }.onFailure {
+                Log.w(TAG, "下载 APK 异常（${if (viaProxy) "代理" else "直连"}）", it)
+            }.getOrNull()?.let { return it }
+        }
+        return null
     }
 
     /** 是否已获得「安装未知来源应用」授权（Android 8+ 才有这个限制）。 */

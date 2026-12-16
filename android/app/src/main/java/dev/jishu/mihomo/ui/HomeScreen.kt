@@ -156,7 +156,7 @@ fun HomeScreen(
 
                 // 出口 IP：用来确认流量到底有没有从节点出去。
                 // 必须经内核代理端口请求，否则测到的只是本机宽带 IP。
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(26.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     CardLabel("出口 IP")
                     Spacer(Modifier.weight(1f))

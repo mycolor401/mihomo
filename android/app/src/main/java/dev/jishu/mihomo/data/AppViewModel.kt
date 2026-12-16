@@ -664,7 +664,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(updateProgress = null, updateError = "获取版本信息失败") }
                 return@launch
             }
-            val apk = UpdateChecker.download(getApplication(), info.apkUrl) { done, total ->
+            // 本应用被 addDisallowedApplication 排除在 VPN 外，直连 GitHub 很慢；
+            // 优先走内核 mixed-port（机场线路），代理不可用再让下载器自己回退直连。
+            val mixedPort = api().call("/configs").obj()?.int("mixed-port") ?: DEFAULT_MIXED_PORT
+            val apk = UpdateChecker.download(
+                ctx = getApplication(),
+                url = info.apkUrl,
+                mixedPort = mixedPort,
+            ) { done, total ->
                 if (total > 0) {
                     _state.update { it.copy(updateProgress = (done * 100 / total) / 100f) }
                 }
