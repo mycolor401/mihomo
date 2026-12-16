@@ -45,6 +45,18 @@ data class ProxyGroup(
     val items: List<ProxyItem>,
 )
 
+/**
+ * 一条生效中的分流规则，来自内核 /rules。
+ *
+ * 只取展示需要的字段：类型（DOMAIN-SUFFIX / GEOIP / MATCH …）、内容、走向。
+ * 不取 index/hitCount 这些 —— 当前界面不展示命中统计，多拿不如少拿。
+ */
+data class RuleItem(
+    val type: String,
+    val payload: String,
+    val proxy: String,
+)
+
 data class LogLine(
     val level: String,
     val message: String,
@@ -107,4 +119,6 @@ data class UiState(
     val updateApkPath: String? = null,
     /** 自更新：错误提示（检查失败 / 下载失败 / 没给安装权限） */
     val updateError: String? = null,
+    /** 生效中的分流规则（来自内核 /rules），按真实顺序 */
+    val rules: List<RuleItem> = emptyList(),
 )

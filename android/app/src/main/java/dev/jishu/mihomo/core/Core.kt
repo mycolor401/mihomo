@@ -85,6 +85,29 @@ object Core {
         loaded = true
     }
 
+    /**
+     * 带 DNS 预设的装载。
+     *
+     * 预设必须在 Go.load 之前设进内核 —— 它只在配置装配阶段读一次。
+     * 单独开这个重载而不是给 load() 加参数：这样 4 个调用点各自决定，
+     * 不用把 preset 一路从 Prefs 传到 Service。
+     */
+    fun loadWithDns(
+        configPath: String,
+        tunFd: Int,
+        stack: String,
+        mtu: Int,
+        secret: String,
+        splitMode: String,
+        packages: String,
+        controller: String,
+        mode: String,
+        dnsPreset: String,
+    ) {
+        setDnsPreset(dnsPreset)
+        load(configPath, tunFd, stack, mtu, secret, splitMode, packages, controller, mode)
+    }
+
     fun stop() {
         runCatching { Go.stop() }.onFailure { Log.w(TAG, "stop failed", it) }
         loaded = false
@@ -92,6 +115,16 @@ object Core {
 
     fun setLogLevel(level: Int) {
         runCatching { Go.setLogLevel(level) }
+    }
+
+    /**
+     * 设置 DNS 预设（"system" / "doh"）。
+     *
+     * 必须在 Core.load 之前调用才生效 —— 它只影响配置装配阶段的 nameserver 取值。
+     * 每次装载前都要设一次：内核侧的包级变量不会随 App 重启保留下来。
+     */
+    fun setDnsPreset(preset: String) {
+        runCatching { Go.setDnsPreset(preset) }
     }
 
     /** 返回 null 表示配置合法，否则返回错误文本。 */

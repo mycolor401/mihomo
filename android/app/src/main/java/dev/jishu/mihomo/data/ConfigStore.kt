@@ -45,7 +45,9 @@ class ConfigStore(private val context: Context) {
 
     fun importFromUrl(url: String, name: String? = null): ProfileMeta {
         val result = download(url)
-        val meta = importFromText(result.body, name ?: nameFromUrl(url))
+        // 用户自己填的名字优先；否则用服务端给的（Content-Disposition）；再不行才从 URL 猜
+        val resolved = name ?: result.serverName ?: nameFromUrl(url)
+        val meta = importFromText(result.body, resolved)
             .copy(
                 source = "url",
                 url = url,
@@ -67,9 +69,14 @@ class ConfigStore(private val context: Context) {
         file.writeText(result.body)
 
         val updated = meta.copy(
-            // 订阅名按 URL 重新推导一次：老版本会把 /feed/<32位hash> 的末段直接当名字，
-            // 用户看到的是一串乱码。刷新即修正，不用重新导入（重新导入要回去找机场要链接）。
-            name = if (meta.source == "url") nameFromUrl(meta.url) else meta.name,
+            // 订阅名重新推导：服务端给的（Content-Disposition）优先，
+            // 拿不到才退回域名主体。老版本会把 /feed/<32位hash> 的末段当名字，
+            // 用户看到一串乱码。刷新即修正，不用重新导入（重新导入要回去找机场要链接）。
+            name = if (meta.source != "url") {
+                meta.name
+            } else {
+                result.serverName ?: nameFromUrl(meta.url)
+            },
             updatedAt = System.currentTimeMillis(),
             sizeBytes = file.length(),
             // 机场这次没返回用量头，就保留上次的值，不要清零
@@ -136,11 +143,55 @@ class ConfigStore(private val context: Context) {
         return false
     }
 
-    /** 下载结果：归一化后的配置 + 可选的用量信息。 */
+    /** 下载结果：归一化后的配置 + 可选的用量信息 + 服务端给的订阅名。 */
     private data class DownloadResult(
         val body: String,
         val userInfo: UserInfoParser.UserInfo?,
+        /** 从 Content-Disposition 拿到的机场名；没有该头时为 null */
+        val serverName: String? = null,
     )
+
+    /**
+     * 从 Content-Disposition 里取机场名。
+     *
+     * 机场下发订阅时通常带这个头：`attachment;filename*=UTF-8''%E9%A1%BA%E7%95%85%E7%BD%91%E7%BB%9C`
+     * （URL 编码的「顺畅网络」）。这是最权威的订阅名 —— 比从 URL 猜域名靠谱得多：
+     * 订阅地址往往长成 /feed/<32位hash>，域名还常常是随机子域，猜出来全是乱码。
+     */
+    private fun nameFromDisposition(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+
+        // 优先 RFC 5987 的 filename*=UTF-8''<percent-encoded>（机场最常见，中文名就靠它）
+        val star = Regex("filename\\*\\s*=\\s*([^;]+)", RegexOption.IGNORE_CASE)
+            .find(header)?.groupValues?.getOrNull(1)?.trim()
+
+        val raw = when {
+            star != null -> {
+                // 形如 UTF-8''%E9%A1%BA...；也见过只写 UTF-8'xx' 这种，所以按单引号切两段取最后一段
+                val body = if (star.contains("''")) star.substringAfter("''") else star
+                val noQuote = body.trim().trim('"')
+                // 百分号编码才解码；已经是中文就原样用（URLDecoder 对中文会乱码）
+                if (noQuote.contains('%')) {
+                    runCatching { java.net.URLDecoder.decode(noQuote, "UTF-8") }.getOrNull() ?: noQuote
+                } else {
+                    noQuote
+                }
+            }
+
+            else -> {
+                // 回退到普通 filename=xxx（可能带引号）
+                Regex("filename\\s*=\\s*([^;]+)", RegexOption.IGNORE_CASE)
+                    .find(header)?.groupValues?.getOrNull(1)?.trim()?.trim('"')
+            }
+        }
+
+        var name = raw?.trim().orEmpty()
+        // 去掉常见的文件扩展名：机场常写成 顺畅网络.yaml
+        name = name.removeSuffix(".yaml").removeSuffix(".yml").removeSuffix(".txt").trim()
+        // 太长 / 太短 / 含换行都当没拿到，交给 URL 兜底
+        if (name.isEmpty() || name.length > 40 || name.contains('\n')) return null
+        return name
+    }
 
     /**
      * 下载并归一化成 Clash 配置，同时解析订阅用量。
@@ -156,6 +207,9 @@ class ConfigStore(private val context: Context) {
             // 机场通常在响应头带 subscription-userinfo
             val userInfo = UserInfoParser.parse(resp.header("subscription-userinfo"))
 
+            // 机场名优先从 Content-Disposition 读 —— 这是服务端自己给的，最权威
+            val serverName = nameFromDisposition(resp.header("Content-Disposition"))
+
             val body = resp.body?.string() ?: error("订阅内容为空")
             val config = SubscriptionConverter.toClash(body) ?: body
             if (!looksLikeClash(config)) {
@@ -164,7 +218,7 @@ class ConfigStore(private val context: Context) {
                         "支持：Clash YAML、base64 订阅、ss/vmess/trojan/vless/hysteria2 链接",
                 )
             }
-            DownloadResult(config, userInfo)
+            DownloadResult(config, userInfo, serverName)
         }
     }
 

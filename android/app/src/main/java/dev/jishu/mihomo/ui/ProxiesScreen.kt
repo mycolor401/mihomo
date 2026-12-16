@@ -29,11 +29,15 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,14 +71,32 @@ fun ProxiesScreen(
 ) {
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
     val scheme = MaterialTheme.colorScheme
+    // 搜索词用 rememberSaveable：转屏 / 切 tab 回来不该把用户输入清掉
+    var query by rememberSaveable { mutableStateOf("") }
+    val keyword = query.trim()
 
     val expandSnapshot = expanded.toMap()
-    val rows = remember(state.groups, expandSnapshot) {
+    val rows = remember(state.groups, expandSnapshot, keyword) {
         buildList {
-            state.groups.forEach { group ->
-                add(TabRow.Group(group))
-                if (expandSnapshot[group.name] == true) {
-                    group.items.forEach { add(TabRow.Node(group, it)) }
+            if (keyword.isNotEmpty()) {
+                // 搜索中：跨组平铺，不再按展开状态分层 ——
+                // 用户找的是「某个名字的节点」，不该先去猜它在哪个组里。
+                // 同一个节点可能出现在多个组（自动选择 / 顺畅网络 / GLOBAL），
+                // 按 节点名+组名 去重，避免同一张卡出现好几遍。
+                val seen = HashSet<String>()
+                state.groups.forEach { group ->
+                    group.items
+                        .filter { it.name.contains(keyword, ignoreCase = true) }
+                        .forEach { item ->
+                            if (seen.add(item.name)) add(TabRow.Match(group, item))
+                        }
+                }
+            } else {
+                state.groups.forEach { group ->
+                    add(TabRow.Group(group))
+                    if (expandSnapshot[group.name] == true) {
+                        group.items.forEach { add(TabRow.Node(group, it)) }
+                    }
                 }
             }
         }
@@ -121,6 +143,57 @@ fun ProxiesScreen(
             }
         }
 
+        // 搜索框：机场动辄几十上百个节点，靠滚动找太慢。
+        // 输入时下方直接跨组平铺匹配到的节点（见 rows 的 keyword 分支）。
+        item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = {
+                    Text(
+                        "搜索节点",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                },
+                singleLine = true,
+                trailingIcon = {
+                    // 有内容才给清空按钮，空的时候不占视觉
+                    if (query.isNotEmpty()) {
+                        Text(
+                            "清空",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { query = "" }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                },
+            )
+        }
+
+        // 搜索无结果时给个明确反馈，否则只剩「空白的列表」像是界面卡住了
+        if (keyword.isNotEmpty() && rows.isEmpty()) {
+            item(key = "search-empty", span = { GridItemSpan(maxLineSpan) }) {
+                SectionCard {
+                    Text(
+                        "没有匹配「$keyword」的节点",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "换个关键词试试；节点名里通常带地区或倍率（如 香港、0.1倍率）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
         if (state.groups.isEmpty()) {
             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                 SectionCard {
@@ -148,11 +221,15 @@ fun ProxiesScreen(
                 when (row) {
                     is TabRow.Group -> "g:${row.group.name}"
                     is TabRow.Node -> "n:${row.group.name}:${row.item.name}"
+                    is TabRow.Match -> "m:${row.group.name}:${row.item.name}"
                 }
             },
             // 组头占满整行，节点各占一格 —— 否则组头会被挤进半行
             span = { row ->
-                if (row is TabRow.Group) GridItemSpan(maxLineSpan) else GridItemSpan(1)
+                when (row) {
+                    is TabRow.Group -> GridItemSpan(maxLineSpan)
+                    else -> GridItemSpan(1)
+                }
             },
         ) { row ->
             when (row) {
@@ -173,6 +250,15 @@ fun ProxiesScreen(
                     onClick = { onSelect(row.group.name, row.item.name) },
                     onPing = { onTestNode(row.item.name) },
                 )
+
+                // 搜索结果：卡片下多挂一行组名，告诉用户「点它会改哪个组的选择」
+                is TabRow.Match -> NodeCard(
+                    item = row.item,
+                    selected = row.item.name == row.group.now,
+                    onClick = { onSelect(row.group.name, row.item.name) },
+                    onPing = { onTestNode(row.item.name) },
+                    groupLabel = row.group.name,
+                )
             }
         }
     }
@@ -181,6 +267,9 @@ fun ProxiesScreen(
 private sealed interface TabRow {
     data class Group(val group: ProxyGroup) : TabRow
     data class Node(val group: ProxyGroup, val item: ProxyItem) : TabRow
+
+    /** 搜索结果里的节点：平铺展示，不挂在任何展开的分组下。 */
+    data class Match(val group: ProxyGroup, val item: ProxyItem) : TabRow
 }
 
 /**
@@ -307,6 +396,8 @@ private fun NodeCard(
     selected: Boolean,
     onClick: () -> Unit,
     onPing: () -> Unit,
+    /** 搜索结果里用它标出这张卡属于哪个策略组（点它会改那个组的选择）。 */
+    groupLabel: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val bg by animateColorAsState(
@@ -363,10 +454,12 @@ private fun NodeCard(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         ) {
             Text(
-                item.type.ifBlank { "节点" },
+                // 搜索结果里把类型换成所在组名：用户要知道「点这张卡会改哪个组的选择」
+                groupLabel ?: item.type.ifBlank { "节点" },
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             // 延迟胶囊本身就是「单节点测速」按钮：点数字测这一个节点

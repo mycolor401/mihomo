@@ -46,10 +46,45 @@ var (
 	loadGen   uint64
 	appliedGen uint64
 	logStarted bool
+
+	// DNS 预设：由 App 侧在 Load 之前设进来。
+	// 空值 / "system" = 国内公共 DNS 明文；"doh" = 国内 DoH 加密。
+	// 用包级变量而不是给 Load 加参数：gomobile 绑定签名一改，
+	// Kotlin 侧每个调用点都得跟着动，而这是个纯本地偏好。
+	dnsPreset string
 )
 
 // 日志文件上限：超过就截断，避免跨重启无限累积（历史踩过 16MB 的坑）。
 const maxLogBytes = 8 << 20 // 8MB
+
+// SetDnsPreset 选择 DNS 预设："system"（默认，明文）或 "doh"（DoH 加密）。
+//
+// DoH 的意义是防 DNS 污染与中间人：明文 UDP 53 在公共网络上可以被篡改，
+// 而 HTTPS 里的 DNS 查询不能。代价是首包解析多一个 TLS 建连，略慢。
+func SetDnsPreset(preset string) {
+	mu.Lock()
+	defer mu.Unlock()
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "doh":
+		dnsPreset = "doh"
+	default:
+		dnsPreset = "system"
+	}
+}
+
+// dnsNameserver 按当前预设返回 nameserver 列表。
+//
+// 注意 DoH 的 URL 是给内核直接用的，不需要 App 侧解析域名 ——
+// default-nameserver 里配了纯 IP 的国内 DNS 作为引导，内核会自己解。
+func dnsNameserver() []string {
+	if dnsPreset == "doh" {
+		return []string{
+			"https://dns.alidns.com/dns-query",
+			"https://doh.pub/dns-query",
+		}
+	}
+	return []string{"223.5.5.5", "119.29.29.29", "114.114.114.114"}
+}
 
 // StartLog 把内核日志写到文件，供 App 侧读取。
 //
@@ -376,12 +411,14 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 // 真实解析推迟到连接时做，此时按域名规则分流即可，不会被 DNS 污染影响。
 func sanitizeDNS(existing any) map[string]any {
 	base := map[string]any{
-		"enable":             true,
-		"ipv6":               false,
-		"enhanced-mode":      "fake-ip",
-		"fake-ip-range":      "198.18.0.1/16",
+		"enable":        true,
+		"ipv6":          false,
+		"enhanced-mode": "fake-ip",
+		"fake-ip-range": "198.18.0.1/16",
+		// default-nameserver 必须是纯 IP：它是用来解析 DoH 服务器域名的引导 DNS，
+		// 填域名会造成循环依赖，内核直接拒收。
 		"default-nameserver": []string{"223.5.5.5", "119.29.29.29", "114.114.114.114"},
-		"nameserver":         []string{"223.5.5.5", "119.29.29.29", "114.114.114.114"},
+		"nameserver":         dnsNameserver(),
 		"use-hosts":          true,
 		"fake-ip-filter": []string{
 			"*.lan", "*.local", "*.localdomain", "*.localhost",
@@ -408,10 +445,15 @@ func sanitizeDNS(existing any) map[string]any {
 	}
 
 	// 保留用户自定义的国内 nameserver（如果显式配了）
-	if list, ok := toStringList(m["nameserver"]); ok && len(list) > 0 {
-		// 但剔除纯境外 DNS，它们直连必然超时
-		if domestic := filterDomestic(list); len(domestic) > 0 {
-			base["nameserver"] = domestic
+	//
+	// 但 DoH 预设优先：用户显式选了「加密 DNS」时，不能被订阅自带的
+	// 明文 53 覆盖回去 —— 否则这个选项目录页上看着生效、实际没生效。
+	if dnsPreset != "doh" {
+		if list, ok := toStringList(m["nameserver"]); ok && len(list) > 0 {
+			// 但剔除纯境外 DNS，它们直连必然超时
+			if domestic := filterDomestic(list); len(domestic) > 0 {
+				base["nameserver"] = domestic
+			}
 		}
 	}
 

@@ -94,6 +94,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val autoUpdate: Boolean get() = prefs.autoUpdate
     val dynamicColor: Boolean get() = prefs.dynamicColor
 
+    /** DNS 预设："system"（国内公共 DNS 明文）/ "doh"（国内 DoH 加密） */
+    val dnsPreset: String get() = prefs.dnsPreset
+
     /** 当前安装的应用版本名（如 2.0.13），设置页展示用。 */
     val appVersion: String get() = currentVersionName()
 
@@ -172,12 +175,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val port = pickPort()
             val config = store.ensureRuntimeConfig()
             Core.init(MihomoVpnService.homeDirOf(getApplication()))
-            Core.load(
+            Core.loadWithDns(
                 config.absolutePath, 0,
                 prefs.tunStack, prefs.mtu, prefs.secret,
                 prefs.splitMode, prefs.splitPackages,
                 "127.0.0.1:$port",
                 prefs.mode,
+                prefs.dnsPreset,
             )
             _state.update { it.copy(coreError = null) }
         } catch (t: Throwable) {
@@ -199,12 +203,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val port = pickPort()
             val config = store.ensureRuntimeConfig()
             Core.init(MihomoVpnService.homeDirOf(getApplication()))
-            Core.load(
+            Core.loadWithDns(
                 config.absolutePath, 0,
                 prefs.tunStack, prefs.mtu, prefs.secret,
                 prefs.splitMode, prefs.splitPackages,
                 "127.0.0.1:$port",
                 prefs.mode,
+                prefs.dnsPreset,
             )
             _state.update { it.copy(coreError = null) }
         } catch (t: Throwable) {
@@ -265,6 +270,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         val groups = if (pullProxies) parseProxies(client.call("/proxies").obj()) else _state.value.groups
         val mode = if (pullProxies) parseMode(configs, prefs.mode) else _state.value.mode
+        // 规则表跟策略组同频拉取：两者都是订阅/配置决定的，不随流量变化，
+        // 没必要每 2 秒拉一次（一个订阅几百条规则，白耗）。
+        val rules = if (pullProxies) parseRules(client.call("/rules").obj()) else _state.value.rules
         val connRoot = client.call("/connections").obj()
         val current = if (pullProxies) {
             groups.map { it.now }.firstOrNull { it.isNotEmpty() } ?: ""
@@ -299,6 +307,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ready = true,
             mode = mode,
             groups = groups,
+            rules = rules,
             currentProxy = current,
             traffic = traffic,
             speedUp = if (vpnUp) spUp else 0L,
@@ -706,6 +715,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (value !in 1280..16000) return
         if (prefs.mtu == value) return
         prefs.mtu = value
+        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+    }
+
+    /**
+     * 切换 DNS 预设。
+     *
+     * 必须重载内核才生效 —— nameserver 是配置装配阶段写进配置的，
+     * 不重建配置就还是旧的那套。
+     */
+    fun setDnsPreset(preset: String) {
+        val value = if (preset == "doh") "doh" else "system"
+        if (prefs.dnsPreset == value) return
+        prefs.dnsPreset = value
+        Core.setDnsPreset(value)
         if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
     }
 

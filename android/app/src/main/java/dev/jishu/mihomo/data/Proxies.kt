@@ -92,6 +92,25 @@ internal fun parseConnections(root: JsonObject?): List<ConnectionItem> {
     }
 }
 
+/**
+ * 解析内核 /rules 返回的规则表。
+ *
+ * 返回顺序就是内核实际匹配顺序，不做重排 —— 规则是顺序敏感的，
+ * 展示顺序错了会误导用户以为自己写反了。
+ */
+internal fun parseRules(root: JsonObject?): List<RuleItem> {
+    val arr = root.arr("rules") ?: return emptyList()
+    return arr.mapNotNull { el ->
+        val o = runCatching { el as JsonObject }.getOrNull() ?: return@mapNotNull null
+        val type = o.str("type") ?: return@mapNotNull null
+        RuleItem(
+            type = type,
+            payload = o.str("payload") ?: "",
+            proxy = o.str("proxy") ?: "",
+        )
+    }
+}
+
 /* ---------- JSON 解析辅助（JSON null / 缺字段都返回 null，不抛异常） ---------- */
 
 internal fun JsonObject?.str(key: String): String? =

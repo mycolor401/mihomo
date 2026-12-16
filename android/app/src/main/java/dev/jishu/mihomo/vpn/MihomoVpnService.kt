@@ -94,7 +94,7 @@ class MihomoVpnService : VpnService() {
 
             Core.init(homeDirOf(this))
             Core.startLog(java.io.File(homeDirOf(this), "core.log").absolutePath)
-            Core.load(
+            Core.loadWithDns(
                 config.absolutePath,
                 fd,
                 prefs.tunStack,
@@ -106,6 +106,7 @@ class MihomoVpnService : VpnService() {
                 "",
                 "127.0.0.1:$port",
                 prefs.mode,
+                prefs.dnsPreset,
             )
 
             // hub.ApplyConfig 是异步的：TUN 起不来时内核只在自己日志里记 error，
@@ -244,7 +245,7 @@ class MihomoVpnService : VpnService() {
                 val config = ConfigStore(this@MihomoVpnService).ensureRuntimeConfig()
                 val port = if (prefs.controllerPort > 0) prefs.controllerPort else PortPicker.pick()
                 controllerPort = port
-                Core.load(
+                Core.loadWithDns(
                     config.absolutePath,
                     0,
                     prefs.tunStack,
@@ -254,6 +255,7 @@ class MihomoVpnService : VpnService() {
                     prefs.splitPackages,
                     "127.0.0.1:$port",
                     prefs.mode,
+                    prefs.dnsPreset,
                 )
             }.onFailure {
                 Log.w(TAG, "降级为无 TUN 模式失败，直接停内核", it)

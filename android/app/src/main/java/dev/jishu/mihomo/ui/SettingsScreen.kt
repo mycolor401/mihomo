@@ -77,6 +77,7 @@ fun SettingsScreen(
     profiles: List<ProfileMeta>,
     activeProfileId: String?,
     onOpenApps: () -> Unit,
+    onOpenRules: () -> Unit,
     onScan: () -> Unit,
     onPickImage: () -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
@@ -92,14 +93,8 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item(key = "header") {
-            PageHeader(
-                title = "配置",
-                subtitle = if (profiles.isEmpty()) "先添加一个订阅" else "共 ${profiles.size} 个订阅",
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
-        }
 
+        SettingGroupLabel("订阅")
         /* ---------- 添加订阅（唯一的主操作） ---------- */
         item(key = "sub") {
             SectionCard {
@@ -187,6 +182,7 @@ fun SettingsScreen(
             }
         }
 
+        SettingGroupLabel("分流")
         /* ---------- 分流 ---------- */
         item(key = "split") {
             SectionCard(modifier = Modifier.clickable { onOpenApps() }) {
@@ -201,6 +197,106 @@ fun SettingsScreen(
                         )
                     }
                     Text("设置", color = scheme.primary, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
+        /* ---------- 分流规则（只读查看） ---------- */
+        item(key = "rules") {
+            SectionCard(modifier = Modifier.clickable { onOpenRules() }) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("分流规则", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (!state.coreUp) "内核未运行"
+                            else "共 ${state.rules.size} 条 · 按匹配顺序排列",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    Text("查看", color = scheme.primary, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
+        SettingGroupLabel("连接与启动")
+        /* ---------- 常规：开机自启 ---------- */
+        item(key = "general") {
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("开机自启", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "开机后自动连接上次的订阅与节点；首次需先在 App 内授权过 VPN",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = vm.autoStart,
+                        onCheckedChange = vm::setAutoStart,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = scheme.onPrimary,
+                            checkedTrackColor = scheme.primary,
+                        ),
+                    )
+                }
+            }
+        }
+
+        /* ---------- 断网保护 ---------- */
+        item(key = "killswitch") {
+            val ctx = LocalContext.current
+            // 每次都读系统设置：用户从系统页回来要立刻反映最新状态，不能缓存
+            val alwaysOn = vm.isAlwaysOnVpn()
+            val blockNoVpn = vm.isBlockNoVpn()
+            SectionCard {
+                Text("断网保护", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                val status = when {
+                    alwaysOn && blockNoVpn -> "已开启"
+                    alwaysOn -> "部分开启"
+                    else -> "未开启"
+                }
+                val detail = when {
+                    alwaysOn && blockNoVpn ->
+                        "VPN 意外断开时会自动阻断流量，避免真实 IP 泄漏"
+                    alwaysOn ->
+                        "已设为常驻 VPN，但没勾选「阻止无 VPN 连接」，断开时仍会直连"
+                    else ->
+                        "VPN 断开时流量直接走本机网络，可能暴露真实 IP"
+                }
+                Text(
+                    status,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (alwaysOn && blockNoVpn) Good else scheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        // 这是系统级能力，应用没法自己开，只能把用户送到设置页
+                        runCatching {
+                            ctx.startActivity(
+                                Intent("android.settings.VPN_SETTINGS")
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }.onFailure {
+                            ctx.startActivity(
+                                Intent(android.provider.Settings.ACTION_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                ) {
+                    Text("去系统设置")
                 }
             }
         }
@@ -290,91 +386,36 @@ fun SettingsScreen(
                                 )
                             }
                         }
-                    }
-                }
-            }
-        }
 
-        /* ---------- 常规：开机自启 ---------- */
-        item(key = "general") {
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("开机自启", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(16.dp))
+                        Text("DNS", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("system" to "明文", "doh" to "DoH 加密").forEach { (v, l) ->
+                                FilterChip(
+                                    selected = vm.dnsPreset == v,
+                                    onClick = { vm.setDnsPreset(v) },
+                                    label = { Text(l) },
+                                    colors = chipColors(),
+                                    border = null,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            "开机后自动连接上次的订阅与节点；首次需先在 App 内授权过 VPN",
+                            if (vm.dnsPreset == "doh")
+                                "走 HTTPS 查询，防 DNS 污染与篡改；首包解析会略慢一点"
+                            else
+                                "国内公共 DNS（明文 53）—— 最快，但在公共网络上可能被篡改",
                             style = MaterialTheme.typography.labelSmall,
                             color = scheme.onSurfaceVariant,
                         )
                     }
-                    Switch(
-                        checked = vm.autoStart,
-                        onCheckedChange = vm::setAutoStart,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = scheme.onPrimary,
-                            checkedTrackColor = scheme.primary,
-                        ),
-                    )
                 }
             }
         }
 
-        /* ---------- 断网保护 ---------- */
-        item(key = "killswitch") {
-            val ctx = LocalContext.current
-            // 每次都读系统设置：用户从系统页回来要立刻反映最新状态，不能缓存
-            val alwaysOn = vm.isAlwaysOnVpn()
-            val blockNoVpn = vm.isBlockNoVpn()
-            SectionCard {
-                Text("断网保护", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(4.dp))
-                val status = when {
-                    alwaysOn && blockNoVpn -> "已开启"
-                    alwaysOn -> "部分开启"
-                    else -> "未开启"
-                }
-                val detail = when {
-                    alwaysOn && blockNoVpn ->
-                        "VPN 意外断开时会自动阻断流量，避免真实 IP 泄漏"
-                    alwaysOn ->
-                        "已设为常驻 VPN，但没勾选「阻止无 VPN 连接」，断开时仍会直连"
-                    else ->
-                        "VPN 断开时流量直接走本机网络，可能暴露真实 IP"
-                }
-                Text(
-                    status,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (alwaysOn && blockNoVpn) Good else scheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = {
-                        // 这是系统级能力，应用没法自己开，只能把用户送到设置页
-                        runCatching {
-                            ctx.startActivity(
-                                Intent("android.settings.VPN_SETTINGS")
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }.onFailure {
-                            ctx.startActivity(
-                                Intent(android.provider.Settings.ACTION_SETTINGS)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }
-                    },
-                ) {
-                    Text("去系统设置")
-                }
-            }
-        }
-
+        SettingGroupLabel("其他")
         /* ---------- 外观（一项） ---------- */
         item(key = "appearance") {
             SectionCard {

@@ -12,6 +12,11 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_STACK, "mixed") ?: "mixed"
         set(value) = sp.edit().putString(KEY_STACK, value).apply()
 
+    /** DNS 预设："system"（默认，国内公共 DNS 明文）/ "doh"（国内 DoH 加密） */
+    var dnsPreset: String
+        get() = sp.getString(KEY_DNS_PRESET, "system") ?: "system"
+        set(value) = sp.edit().putString(KEY_DNS_PRESET, value).apply()
+
     var mtu: Int
         get() = sp.getInt(KEY_MTU, 9000)
         set(value) = sp.edit().putInt(KEY_MTU, value).apply()
@@ -100,5 +105,6 @@ class Prefs(context: Context) {
         private const val KEY_AUTO_UPDATE = "auto_update"
         private const val KEY_LAST_UPDATE = "last_update_at"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+        private const val KEY_DNS_PRESET = "dns_preset"
     }
 }
