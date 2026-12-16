@@ -1,11 +1,18 @@
 package dev.jishu.mihomo.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,9 +32,12 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -42,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,15 +75,24 @@ import dev.jishu.mihomo.data.UiState
 fun ProxiesScreen(
     state: UiState,
     onSelect: (String, String) -> Unit,
-    onTestGroup: (ProxyGroup) -> Unit,
     onTestAll: () -> Unit,
     onTestNode: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
+    // 首个策略组默认展开：一进来就能看见节点，不用先点一下才知道里面有什么。
+    // 只在首次有分组时铺一次默认值，之后用户的展开/收起状态以他自己点的为准
+    // （用 remember 而不是 rememberSaveable：这是「初始值」，转屏后不必重放）。
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
+    remember(state.groups.firstOrNull()?.name) {
+        state.groups.firstOrNull()?.name?.let { first ->
+            if (!expanded.containsKey(first)) expanded[first] = true
+        }
+    }
     val scheme = MaterialTheme.colorScheme
     // 搜索词用 rememberSaveable：转屏 / 切 tab 回来不该把用户输入清掉
     var query by rememberSaveable { mutableStateOf("") }
+    // 搜索框平时收成一个图标，点开才展开输入条 —— 常驻一个大输入框太占地方
+    var searching by rememberSaveable { mutableStateOf(false) }
     val keyword = query.trim()
 
     val expandSnapshot = expanded.toMap()
@@ -134,6 +154,15 @@ fun ProxiesScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                 }
+                // 搜索收成一个图标：常驻输入框太占地方，点开才展开
+                IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                    Icon(
+                        if (searching) Icons.Default.Close else Icons.Default.Search,
+                        contentDescription = if (searching) "关闭搜索" else "搜索节点",
+                        tint = if (searching) scheme.primary else scheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
                 TestPill(
                     text = if (state.busy) "测速中" else "全部测速",
                     enabled = state.coreUp && !state.busy,
@@ -143,36 +172,38 @@ fun ProxiesScreen(
             }
         }
 
-        // 搜索框：机场动辄几十上百个节点，靠滚动找太慢。
+        // 搜索条：平时收成标题右侧那个放大镜，点开才展开这一行。
         // 输入时下方直接跨组平铺匹配到的节点（见 rows 的 keyword 分支）。
-        item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = {
-                    Text(
-                        "搜索节点",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                },
-                singleLine = true,
-                trailingIcon = {
-                    // 有内容才给清空按钮，空的时候不占视觉
-                    if (query.isNotEmpty()) {
+        if (searching) {
+            item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
                         Text(
-                            "清空",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = scheme.primary,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { query = "" }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            "搜索节点",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
                         )
-                    }
-                },
-            )
+                    },
+                    singleLine = true,
+                    trailingIcon = {
+                        // 有内容才给清空按钮，空的时候不占视觉
+                        if (query.isNotEmpty()) {
+                            Text(
+                                "清空",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { query = "" }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    },
+                )
+            }
         }
 
         // 搜索无结果时给个明确反馈，否则只剩「空白的列表」像是界面卡住了
@@ -236,12 +267,10 @@ fun ProxiesScreen(
                 is TabRow.Group -> GroupCard(
                     group = row.group,
                     expanded = expanded[row.group.name] == true,
-                    busy = state.busy,
                     // GLOBAL 组只在全局模式下真的决定走向；规则模式下点它换节点没有任何效果，
                     // 但四个组都显示同一个当前节点，用户会以为选了就有用。
                     inactiveHint = state.mode != "global" && row.group.name == "GLOBAL",
                     onToggle = { expanded[row.group.name] = expanded[row.group.name] != true },
-                    onTest = { onTestGroup(row.group) },
                 )
 
                 is TabRow.Node -> NodeCard(
@@ -249,6 +278,7 @@ fun ProxiesScreen(
                     selected = row.item.name == row.group.now,
                     onClick = { onSelect(row.group.name, row.item.name) },
                     onPing = { onTestNode(row.item.name) },
+                    testing = row.item.name in state.testingNodes,
                 )
 
                 // 搜索结果：卡片下多挂一行组名，告诉用户「点它会改哪个组的选择」
@@ -257,6 +287,7 @@ fun ProxiesScreen(
                     selected = row.item.name == row.group.now,
                     onClick = { onSelect(row.group.name, row.item.name) },
                     onPing = { onTestNode(row.item.name) },
+                    testing = row.item.name in state.testingNodes,
                     groupLabel = row.group.name,
                 )
             }
@@ -314,15 +345,13 @@ private fun TestPill(
     }
 }
 
-/** 策略组卡头：占满一整行，左侧展开/收起，右侧整组测速。 */
+/** 策略组卡头：占满一整行，点开/收起组内节点。 */
 @Composable
 private fun GroupCard(
     group: ProxyGroup,
     expanded: Boolean,
-    busy: Boolean,
     inactiveHint: Boolean,
     onToggle: () -> Unit,
-    onTest: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val arrow by animateFloatAsState(
@@ -370,9 +399,9 @@ private fun GroupCard(
                 }
             }
 
+            // 组级测速按钮去掉了：四个组的「测速」长得一模一样，
+            // 顶上已有「全部测速」，重复入口只让页面变吵。
             Spacer(Modifier.width(8.dp))
-            TestPill(text = if (busy) "测速中" else "测速", enabled = !busy, onClick = onTest)
-            Spacer(Modifier.width(6.dp))
             Icon(
                 Icons.Default.KeyboardArrowDown,
                 contentDescription = if (expanded) "收起" else "展开",
@@ -396,6 +425,8 @@ private fun NodeCard(
     selected: Boolean,
     onClick: () -> Unit,
     onPing: () -> Unit,
+    /** 这个节点正在测速：延迟胶囊会显示转圈/呼吸的进行中动效 */
+    testing: Boolean = false,
     /** 搜索结果里用它标出这张卡属于哪个策略组（点它会改那个组的选择）。 */
     groupLabel: String? = null,
 ) {
@@ -406,7 +437,6 @@ private fun NodeCard(
         label = "bg",
     )
     val borderColor = if (selected) scheme.primary.copy(alpha = 0.5f) else GlassBorder
-    val dColor = delayColor(item.delay, item.alive)
 
     Column(
         modifier = Modifier
@@ -463,22 +493,77 @@ private fun NodeCard(
                 modifier = Modifier.weight(1f),
             )
             // 延迟胶囊本身就是「单节点测速」按钮：点数字测这一个节点
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(dColor.copy(alpha = 0.12f))
-                    .clickable(onClick = onPing)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    delayText(item),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = dColor,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            }
+            DelayPill(item = item, testing = testing, onPing = onPing)
         }
+    }
+}
+
+/**
+ * 延迟胶囊：既是延迟显示，也是「单节点测速」按钮。
+ *
+ * 测速进行中有两段动效，让「点下去真的在测」这件事看得见：
+ *  - 胶囊底色呼吸（透明度来回脉动）；
+ *  - 胶囊本身轻轻放大一下再回来。
+ * 不用无限旋转的转圈图标 —— 一张卡那么小，转圈会把延迟数字挤得读不出来。
+ */
+@Composable
+private fun DelayPill(item: ProxyItem, testing: Boolean, onPing: () -> Unit) {
+    val dColor = delayColor(item.delay, item.alive)
+
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+
+    // 脉动：testing 时才建无限动画，否则白白占一个动画帧回调
+    val pulse = if (testing) {
+        val t = rememberInfiniteTransition(label = "delayPulse")
+        t.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(620, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "delayPulseAlpha",
+        ).value
+    } else {
+        0f
+    }
+
+    val alpha = when {
+        testing -> 0.10f + 0.18f * pulse
+        else -> 0.12f
+    }
+
+    // 测速中轻轻放大、按下时略微缩小，两者取小值避免叠在一起抖动
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> 0.94f
+            testing -> 1.06f
+            else -> 1f
+        },
+        animationSpec = tween(if (testing) 260 else 120),
+        label = "delayPillScale",
+    )
+
+    Box(
+        modifier = Modifier
+            .scale(scale)
+            .clip(RoundedCornerShape(8.dp))
+            .background(dColor.copy(alpha = alpha))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onPing,
+            )
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Text(
+            if (testing) "测速中" else delayText(item),
+            style = MaterialTheme.typography.labelMedium,
+            color = dColor,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
     }
 }
 

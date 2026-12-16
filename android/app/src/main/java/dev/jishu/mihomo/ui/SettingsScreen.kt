@@ -534,9 +534,24 @@ fun SettingsScreen(
             }
         }
 
-        /* ---------- 关于（一行） ---------- */
+        /* ---------- 关于 ---------- */
         item(key = "about") {
             SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "作者",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "mycolor401",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.primary,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(
                     state.coreVersion.ifBlank { "内核未加载" } + " · GPL-3.0",
                     style = MaterialTheme.typography.labelSmall,

@@ -115,7 +115,6 @@ fun MihomoApp(
                     1 -> ProxiesScreen(
                         state = state,
                         onSelect = vm::select,
-                        onTestGroup = vm::testGroup,
                         onTestAll = vm::testAll,
                         onTestNode = vm::testNode,
                         onRefresh = vm::refreshAsync,
@@ -316,14 +315,17 @@ private fun GlassBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            // 留白必须大于阴影扩散范围：之前是 10dp 而阴影 18dp，
+            // 超出部分被外框裁掉，在底栏上方压出一条横贯整屏的直线。
+            .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
                 .shadow(
-                    elevation = 18.dp,
+                    // 6dp 的阴影在 14dp 留白内能完整散开，不再被裁出硬边
+                    elevation = 6.dp,
                     shape = barShape,
                     clip = false,
                     ambientColor = scheme.primary.copy(alpha = 0.35f),

@@ -464,11 +464,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun testNode(name: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            pingNode(name)
-            refresh(forceProxies = true)
+            // 标记「这个节点正在测」：延迟胶囊据此播放进行中动效，
+            // 测完（无论成功失败）立刻移除
+            _state.update { it.copy(testingNodes = it.testingNodes + name) }
+            try {
+                pingNode(name)
+                refresh(forceProxies = true)
+            } finally {
+                _state.update { it.copy(testingNodes = it.testingNodes - name) }
+            }
         }
     }
-
     private suspend fun pingNode(name: String) = withContext(Dispatchers.IO) {
         api().call("/proxies/${urlPathEncode(name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
         Unit

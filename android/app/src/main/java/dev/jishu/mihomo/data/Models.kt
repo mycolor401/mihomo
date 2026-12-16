@@ -121,4 +121,6 @@ data class UiState(
     val updateError: String? = null,
     /** 生效中的分流规则（来自内核 /rules），按真实顺序 */
     val rules: List<RuleItem> = emptyList(),
+    /** 正在测速的节点名：驱动延迟胶囊的进行中动效，空集表示没有在测 */
+    val testingNodes: Set<String> = emptySet(),
 )
