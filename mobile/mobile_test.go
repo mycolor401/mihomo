@@ -48,11 +48,11 @@ func TestBuildConfigInjectsTunDescriptor(t *testing.T) {
 	if tun["auto-route"] != false {
 		t.Errorf("tun.auto-route 必须为 false，实际 %v", tun["auto-route"])
 	}
-	// 出口接口必须自动探测：关掉时内核出站 socket 会粘在旧网卡上，
-	// 手机底层网络一换代（蜂窝重注册 / 夜间省电后重置）就整机断流 ——
-	// 表现是「连着 VPN 但没网」，日志里整屏 i/o timeout + operation not permitted。
-	if tun["auto-detect-interface"] != true {
-		t.Errorf("tun.auto-detect-interface 必须为 true，实际 %v", tun["auto-detect-interface"])
+	// 必须是 false：打开会创建 NetworkUpdateMonitor 去开 netlink socket，
+	// 而 Android 非 root 应用被禁，内核直接报 Start TUN listening error 导致 TUN 起不来
+	// （v2.0.21 踩过：连着但没网）。换网跟随由 Kotlin 侧的换网回调 + 重建隧道负责。
+	if tun["auto-detect-interface"] != false {
+		t.Errorf("tun.auto-detect-interface 必须为 false，实际 %v", tun["auto-detect-interface"])
 	}
 }
 

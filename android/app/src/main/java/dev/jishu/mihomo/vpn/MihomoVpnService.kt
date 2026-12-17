@@ -53,17 +53,50 @@ class MihomoVpnService : VpnService() {
     /** 去抖用的重建任务：换网回调会连着来好几次 */
     private var rebuildJob: Job? = null
 
+    /**
+     * 用户主动断开中。挡住换网回调 / 健康检查触发的重建。
+     *
+     * 之前没有这个标志：点断开后 shutdown 在跑，但换网回调或健康检查刚好
+     * 也在同一时刻触发 rebuildTunnel → 又建了一次 TUN，用户看到的就是
+     * 「点了断开它还连着」。
+     */
+    @Volatile
+    private var shuttingDown = false
+
+    /** 建网/拆网互斥。换网回调、健康检查、用户点断开可能同时在 IO 线程池上跑。 */
+    private val tunnelLock = Any()
+
+    /**
+     * 已 detachFd 但内核还没接管的 TUN fd。-1 = 没有。
+     *
+     * 为什么需要：establish() 一返回，系统就建好 tun0 并把 VPN 注册到系统了。
+     * 之后如果内核没能接管这个 fd（比如 TUN 监听失败），fd 就既不在内核手里、
+     * Kotlin 也没关 —— 泄漏的结果是 tun0 接口一直留着、系统认为 VPN 还连着，
+     * 用户点断开也断不掉（状态栏 VPN 图标还在）。这里负责把它关掉。
+     */
+    private var detachedTunFd: Int = -1
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                // 立刻置位（同步，不等协程调度）：先把重建的路堵死，再拆
+                shuttingDown = true
+                rebuildJob?.cancel()
+                rebuildJob = null
                 scope.launch { shutdown() }
                 return START_NOT_STICKY
             }
             ACTION_CANCEL -> {
                 // 连接尚未建立就被取消：直接收尾，不建 TUN
+                shuttingDown = true
                 scope.launch {
-                    active = false
-                    starting = false
+                    synchronized(tunnelLock) {
+                        active = false
+                        starting = false
+                        // 建网途中取消：establish() 可能已经建出 tun0 并 detach 了 fd，
+                        // 不关掉它 tun0 会一直留着、系统认为 VPN 还连着
+                        closeDetachedTunFd()
+                    }
                     stopForegroundCompat()
                     stopSelf()
                 }
@@ -71,17 +104,22 @@ class MihomoVpnService : VpnService() {
             }
             ACTION_REBUILD -> {
                 // 健康检查判定链路已经死了：原地重建一次（不 stopSelf，保持前台）
-                scope.launch { rebuildTunnel("健康检查失败") }
+                if (!shuttingDown) scope.launch { rebuildTunnel("健康检查失败") }
                 return START_STICKY
             }
         }
+        // 新的启动请求（含 START_STICKY 被系统重启）：清掉上一轮的断开标记
+        shuttingDown = false
         startForegroundCompat()
         scope.launch { runTunnel() }
         return START_STICKY
     }
 
     private fun runTunnel() {
-        if (active) return
+        // 整段加锁：和 shutdown()/rebuildTunnel() 串行。
+        // 否则「断开」和「换网重建」并发时，一边刚拆完另一边又把 TUN 建回来。
+        synchronized(tunnelLock) {
+        if (shuttingDown || active) return
         // 先置位，再干活：这样 ViewModel 的 preloadCore / reloadWithoutTun
         // 在整个建网过程中都不会插进来写无 TUN 配置
         starting = true
@@ -110,6 +148,8 @@ class MihomoVpnService : VpnService() {
             // （detachFd 之后访问 fd 会抛 IllegalStateException）。fd 由内核负责关闭。
             val fd = pfd.detachFd()
             runCatching { pfd.close() } // detach 后 close 是空操作，仅释放 Java 对象
+            // 记下这个 fd：内核接管不了它时要由我们关掉，否则 tun0 会一直留着
+            detachedTunFd = fd
 
             Core.init(homeDirOf(this))
             Core.startLog(java.io.File(homeDirOf(this), "core.log").absolutePath)
@@ -134,6 +174,8 @@ class MihomoVpnService : VpnService() {
             // 否则 UI 显示假「已接管流量」，用户永远看不到真错。
             waitTunUpOrThrow()
 
+            // 内核已接管这个 fd，之后由它负责关闭，不用我们再管
+            detachedTunFd = -1
             active = true
             lastError = null
             prefs.lastStartAt = System.currentTimeMillis()
@@ -147,22 +189,48 @@ class MihomoVpnService : VpnService() {
             attachUnderlyingNetwork()
             startNetworkWatch()
         } catch (t: Throwable) {
-            Log.e(TAG, "tunnel start failed", t)
-            lastError = t.message ?: t.javaClass.simpleName
             active = false
             runCatching { Core.stop() }
+            // 内核没接管这个 fd：必须由我们关掉，否则 tun0 接口会一直留着，
+            // 系统认为 VPN 还在连 —— 表现就是「点了断开还连着」。
+            closeDetachedTunFd()
+            // 用户中途点了取消/断开：这不是故障，别把「连接已取消」当错误弹出来
+            if (!shuttingDown) {
+                Log.e(TAG, "tunnel start failed", t)
+                lastError = t.message ?: t.javaClass.simpleName
+            } else {
+                Log.i(TAG, "tunnel start aborted by user")
+            }
             stopForegroundCompat()
             stopSelf()
         } finally {
             starting = false
         }
+        }
     }
 
     /**
-     * 轮询确认内核真的把 tun0 建出来了。
+     * 关掉「已 detach 但内核没接管」的 TUN fd。
      *
-     * 内核侧 TUN 启动失败（bind 失败 / 栈缺失 / fd 无效）时接口不会出现，
-     * 而 Core.load 不感知这些错误 —— 在这里兜住，把真实失败暴露给 UI。
+     * establish() 一返回系统就建好 tun0 并注册了 VPN；如果内核随后没能接管 fd，
+     * 这个 fd 就悬空了 —— 没人关它，tun0 就一直在，系统也一直显示 VPN 已连接。
+     */
+    private fun closeDetachedTunFd() {
+        val fd = detachedTunFd
+        detachedTunFd = -1
+        if (fd < 0) return
+        // adoptFd：把 unowned 的 fd 交给 ParcelFileDescriptor 持有，close 会正确释放
+        runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+            .onFailure { Log.w(TAG, "关闭残留 TUN fd 失败", it) }
+    }
+
+    /**
+     * 轮询确认内核真的把 tun0 建起来了（不只是接口存在，还得是 UP）。
+     *
+     * 内核侧 TUN 启动失败时，VpnService.Builder.establish() 已经先把 tun0 建出来了，
+     * 接口会一直在、只是 state DOWN。所以只判「接口存在」会误判成功 ——
+     * v2.0.21 就是这样：内核报 Start TUN listening error（netlink 被禁），
+     * 界面却显示「已接管流量」，实际一个包都出不去。
      */
     private fun waitTunUpOrThrow() {
         // 观测手段本身要先可用：某些 ROM 的 untrusted_app 域枚举不到接口，
@@ -170,11 +238,18 @@ class MihomoVpnService : VpnService() {
         if (!interfaceEnumerationWorks()) return
 
         repeat(32) { // 最多 ~8s：实测内核建 TUN 需要 0~3s
-            val up = runCatching { java.net.NetworkInterface.getByName("tun0") }.getOrNull()
-            if (up != null) return
+            // 用户中途点了断开：立刻收手，别让人等满 8 秒
+            if (shuttingDown) error("连接已取消")
+            val up = runCatching {
+                java.net.NetworkInterface.getByName("tun0")?.isUp == true
+            }.getOrDefault(false)
+            if (up) return
             Thread.sleep(250)
         }
-        error("TUN 启动失败：内核没有建出 tun0。常见原因见日志面板的 Start TUN listening error")
+        error(
+            "TUN 启动失败：tun0 没有起来（接口还在但没 UP，说明内核没接管它）。" +
+                "常见原因见日志面板的 Start TUN listening error",
+        )
     }
 
     /** 能否正常枚举本机接口：列出一个非 lo 的接口才说明这个视图可信。 */
@@ -262,6 +337,19 @@ class MihomoVpnService : VpnService() {
     private suspend fun shutdown() {
         // 立即置位，让 UI 马上反映「已断开」，不等内核卸载完成
         active = false
+        // 断开期间不让换网回调/健康检查把隧道又建回来
+        shuttingDown = true
+        rebuildJob?.cancel()
+        rebuildJob = null
+
+        // 锁内拆网：避免和正在跑的 runTunnel()/rebuildTunnel() 交叉，
+        // 否则「刚拆完又被建回来」——就是「点了断开还连着」。
+        synchronized(tunnelLock) {
+            // 内核没接管过这个 fd（内核起不来时）：由我们关掉，
+            // 否则 tun0 接口会一直留着、系统认为 VPN 还连着。
+            closeDetachedTunFd()
+            stopNetworkWatch()
+        }
 
         // 断开 VPN 不等于停内核：降级成无 TUN 模式重载一次。
         // fd 已在建立时 detachFd 移交给内核，由内核在重载时自行关闭，
@@ -408,17 +496,24 @@ class MihomoVpnService : VpnService() {
      * 延迟里等待的协程直接被取消，重启就断了。原地重载不依赖服务实例存活。
      */
     private fun rebuildTunnel(reason: String) {
-        if (!active || starting) return
-        // 先置 starting，挡住 ViewModel 在建网期间写「无 TUN 配置」把隧道覆盖掉。
-        // 这里不把 starting 复位：紧接着的 runTunnel() 自己会置 true 并在 finally 里复位，
-        // 中间留出空窗的话别的协程可能趁机插进来写配置。
-        starting = true
-        active = false
-        Log.i(TAG, "重建隧道（$reason）")
-        notify("重连中")
-        runCatching { Core.stop() }
-            .onFailure { Log.w(TAG, "重建前停内核失败", it) }
-        runTunnel()
+        if (shuttingDown || !active || starting) return
+        synchronized(tunnelLock) {
+            if (shuttingDown || !active || starting) return
+            // 先置 starting，挡住 ViewModel 在建网期间写「无 TUN 配置」把隧道覆盖掉。
+            // 中间不留空窗：否则别的协程可能趁机插进来写配置。
+            starting = true
+            active = false
+            Log.i(TAG, "重建隧道（$reason）")
+            notify("重连中")
+            runCatching { Core.stop() }
+                .onFailure { Log.w(TAG, "重建前停内核失败", it) }
+            runTunnel()
+            // runTunnel 是同步的：返回就代表这轮建网结束了。
+            // 它提前返回（比如期间用户点了断开）时 starting 会悬在 true，
+            // 那样 ViewModel 的 preloadCore / reloadWithoutTun 会永远被挡在门外 ——
+            // 所以这里兜底复位。
+            starting = false
+        }
     }
 
     /* ---------- 前台通知 ---------- */

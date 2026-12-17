@@ -367,12 +367,12 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 			"mtu":                      int(mtu),
 			"dns-hijack":               []string{"any:53"},
 			"auto-route":               false,
-			// 出口接口自动探测必须开着。关掉时内核的出站 socket 会粘在旧网卡上
-			// （源地址还是 tun 的 198.18.0.1），手机底层网络一换代——蜂窝重注册、
-			// 夜间省电后网络重置——就报
-			//   write udp 198.18.0.1:42729->119.29.29.29:53: operation not permitted
-			// 整机断流，而 UI 还显示「已连接」。开了之后内核跟着默认网卡走。
-			"auto-detect-interface":    true,
+			// 必须是 false：打开会创建 NetworkUpdateMonitor，内部要开 netlink socket，
+			// 而 Android 非 root 应用被 SELinux 禁止，内核直接报
+			//   Start TUN listening error: create NetworkUpdateMonitor: netlink socket in Android is banned
+			// 结果 TUN 根本起不来 —— v2.0.21 踩过这个坑（连着但没网）。
+			// 换网跟随改在 Kotlin 侧做：setUnderlyingNetworks + 换网回调重建隧道。
+			"auto-detect-interface":    false,
 			"strict-route":             false,
 			"endpoint-independent-nat": true,
 			// 注意：inet4-address 在这里其实**不生效** —— 本 fork 的 RawTun 把该字段

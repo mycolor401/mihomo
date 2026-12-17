@@ -10,6 +10,7 @@ import android.util.Log
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -34,6 +35,35 @@ object UpdateChecker {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    /** 当前正在跑的下载 Call。取消时由 cancelDownload() 掐掉 socket —— read 阻塞着，只能这样叫醒。 */
+    @Volatile
+    private var activeCall: Call? = null
+
+    /** 用户点了取消。留到最后查询：取消不能显示成「下载失败」。 */
+    @Volatile
+    private var cancelRequested = false
+
+    /** 取消正在进行的下载。 */
+    fun cancelDownload() {
+        cancelRequested = true
+        activeCall?.cancel()
+    }
+
+    /** 本轮下载是否被用户取消过。 */
+    fun isCancelled(): Boolean = cancelRequested
+
+    /**
+     * 开始一轮新的下载会话：清掉上一轮的取消标记。
+     *
+     * 必须在调用方（拿到版本信息之前的那个请求也算这一轮）入口就调，
+     * 不能等到 download() 里才清 —— 否则用户在查版本信息那几百毫秒里点取消，
+     * 标记会被 download() 一进来就抹掉，下载照跑。
+     */
+    fun resetCancel() {
+        cancelRequested = false
+        activeCall = null
+    }
 
     data class ReleaseInfo(
         val version: String,
@@ -131,6 +161,7 @@ object UpdateChecker {
         }
 
         for ((idx, client) in clients.withIndex()) {
+            if (cancelRequested) return null
             val viaProxy = idx < clients.size - 1 && mixedPort > 0
             runCatching {
                 if (part.exists()) part.delete()
@@ -138,7 +169,9 @@ object UpdateChecker {
                     .url(url)
                     .header("User-Agent", "Chuanyun-Android")
                     .build()
-                client.newCall(req).execute().use { resp ->
+                val call = client.newCall(req)
+                activeCall = call
+                call.execute().use { resp ->
                     if (!resp.isSuccessful) {
                         Log.w(TAG, "下载 APK HTTP ${resp.code}（${if (viaProxy) "代理" else "直连"}）")
                         return@runCatching null
@@ -150,6 +183,8 @@ object UpdateChecker {
                         part.outputStream().use { out ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {
+                                // 取消：read 是被 cancel() 掐断的，所以这里要么抛异常要么走到这
+                                if (cancelRequested) return@runCatching null
                                 val n = input.read(buf)
                                 if (n <= 0) break
                                 out.write(buf, 0, n)
@@ -160,6 +195,7 @@ object UpdateChecker {
                     }
                     if (done <= 0L || (total > 0L && done < total)) return@runCatching null
                 }
+                if (cancelRequested) return@runCatching null
                 if (target.exists()) target.delete()
                 if (!part.renameTo(target)) return@runCatching null
                 target
@@ -167,6 +203,8 @@ object UpdateChecker {
                 Log.w(TAG, "下载 APK 异常（${if (viaProxy) "代理" else "直连"}）", it)
             }.getOrNull()?.let { return it }
         }
+        // 取消了：把下了一半的临时文件删掉，别留下垃圾
+        if (cancelRequested) runCatching { part.delete() }
         return null
     }
 

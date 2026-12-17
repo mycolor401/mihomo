@@ -727,6 +727,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadUpdate() {
         val s = _state.value
         if (s.updateVersion == null || s.updateProgress != null) return
+        // 新一轮下载会话：清掉上一轮的取消标记。
+        // 必须在查版本信息之前就清 —— 否则用户在这几百毫秒里点取消，
+        // 标记会被后面的流程抹掉，下载照跑。
+        UpdateChecker.resetCancel()
         _state.update { it.copy(updateProgress = 0f, updateError = null) }
         viewModelScope.launch(Dispatchers.IO) {
             val info = UpdateChecker.latest()
@@ -745,20 +749,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ctx = getApplication(),
                 url = info.apkUrl,
                 onProgress = { done, total ->
-                    if (total > 0) {
+                    // 取消后这个回调还可能被调几次（download 线程不知道用户点了取消）：
+                    // 不挡住的话 updateProgress 又被打成非空，界面重新弹出「正在下载」，
+                    // 而且 downloadUpdate 的入口判断也会被卡住、点不了重新下载。
+                    if (total > 0 && !UpdateChecker.isCancelled()) {
                         _state.update { it.copy(updateProgress = (done * 100 / total) / 100f) }
                     }
                 },
                 mixedPort = proxyPort,
             )
             if (apk == null) {
-                _state.update { it.copy(updateProgress = null, updateError = "下载失败，检查网络后重试") }
+                // 用户自己点的取消：不算失败，不给红字，只回到「发现新版本」状态
+                if (UpdateChecker.isCancelled()) {
+                    _state.update { it.copy(updateProgress = null, updateError = null) }
+                } else {
+                    _state.update { it.copy(updateProgress = null, updateError = "下载失败，检查网络后重试") }
+                }
             } else {
                 _state.update {
                     it.copy(updateProgress = null, updateApkPath = apk.absolutePath)
                 }
             }
         }
+    }
+
+    /** 取消正在进行的下载：掐掉连接、清掉进度，留在「发现新版本」状态可重新点下载。 */
+    fun cancelUpdate() {
+        UpdateChecker.cancelDownload()
+        _state.update { it.copy(updateProgress = null, updateError = null) }
     }
 
     /** 用户点了「取消更新」或安装完，清掉状态。 */

@@ -4,6 +4,26 @@
 「这一版的变化」位置（占位标记是 `.github/release-template.md` 里的 `<!-- CHANGELOG -->`）。
 标题可写 tag 全名（`## v2.0.9-android`），也可写简写（`## 2.0.9`）。
 
+## v2.0.22-android
+- **修复 v2.0.21 的严重回归：连上却完全没网**
+  - 根因：v2.0.21 把内核的 `auto-detect-interface` 打开了，它会去创建
+    NetworkUpdateMonitor 并开 netlink socket，而 Android 非 root 应用被 SELinux 禁止，
+    内核直接报 `Start TUN listening error: create NetworkUpdateMonitor: netlink socket in Android is banned`
+    → TUN 根本没起来，可界面还显示「已连接」
+  - 该开关已回滚为 false；换网跟随改在 Kotlin 侧做（上一版的
+    setUnderlyingNetworks + 换网回调重建隧道保留）
+- **连接判定不再看「接口存在」而是看「tun0 是否 UP」**
+  - `effect()` 建出的 tun0 在内核接管失败时会一直留着、只是 state DOWN，
+    之前只判接口存在 → 把失败判成成功，UI 显示假「已接管流量」
+- **修复「点了断开还连着」**
+  - 建网 / 拆网 / 换网重建 / 健康检查重建现在共用一把锁，不再交叉执行
+  - 加了 shuttingDown 标记：用户点断开后，换网回调和健康检查不再把隧道建回来
+  - 内核没接管的 TUN fd 现在会被显式关掉 —— 之前这个 fd 泄漏会留下一个悬空
+    tun0，系统因此认为 VPN 还在连
+- **在线更新支持取消下载**
+  - 下载进度旁新增「取消」按钮，点了立刻掐断连接并删掉下了一半的临时文件
+  - 取消不报错，回到「发现新版本」状态，可以直接重新点下载
+
 ## v2.0.21-android
 - **修复「连着穿云过一夜就没网」**
   - 根因：手机底层网络换代（蜂窝重注册 / 夜间省电后网络重置）后，

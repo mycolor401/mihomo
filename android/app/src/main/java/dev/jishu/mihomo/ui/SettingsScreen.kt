@@ -483,13 +483,23 @@ fun SettingsScreen(
 
                     when {
                         progress != null -> {
-                            // 下载中：显示百分比，不再给按钮（避免重复点）
-                            Text(
-                                "${(progress * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = scheme.primary,
-                            )
+                            // 下载中：百分比 + 取消。之前只有一个光秃秃的百分比，
+                            // 下到一半想放弃没有出口，只能等它失败或下完。
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${(progress * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.primary,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(
+                                    onClick = { vm.cancelUpdate() },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text("取消", color = scheme.onSurfaceVariant)
+                                }
+                            }
                         }
 
                         apkPath != null -> {
