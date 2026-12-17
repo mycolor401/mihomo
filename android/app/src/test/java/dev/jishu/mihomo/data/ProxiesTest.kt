@@ -161,7 +161,6 @@ class ProxiesTest {
         // 缺 id 的条目直接丢弃
         assertTrue(parseConnections(root("""{"connections":[{"metadata":{}}]}""")).isEmpty())
     }
-}
 
     /* ---------- 生效组 / 生效节点 / 组排序 ---------- */
 
@@ -254,3 +253,4 @@ class ProxiesTest {
         assertEquals(listOf("GLOBAL", "A"), ordered.map { it.name })
         assertEquals(2, ordered.size)
     }
+}
