@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.UiState
 import dev.jishu.mihomo.data.formatBytes
@@ -99,6 +101,11 @@ fun HomeScreen(
                 // 已运行时长放这里：它是「连接状态」的一部分，和状态环看同一眼就够，
                 // 塞在流量卡里既不合语义、也让那张卡显得杂乱
                 startedAt = state.startedAt,
+                // 当前节点也并进这张卡：它回答的就是「现在流量从哪出去」，
+                // 和「已接管流量 / 已运行多久」是同一组问题。单独一张卡只放一行
+                // 节点名 + 切换，白占一整屏的一格
+                nodeName = state.currentProxy,
+                onOpenProxies = onOpenProxies,
                 onToggle = onToggle,
                 onRetry = onRetryBoot,
             )
@@ -184,35 +191,6 @@ fun HomeScreen(
             }
         }
 
-        item(key = "node") {
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        CardLabel("当前节点")
-                        Spacer(Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Dot(if (state.running) Good else scheme.onSurfaceVariant)
-                            RowSpacer(8)
-                            Text(
-                                state.currentProxy.ifBlank { if (state.running) "未选择" else "未连接" },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    Text(
-                        "切换",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = scheme.primary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onOpenProxies() }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
-                }
-            }
-        }
 
         item(key = "mode") {
             SectionCard {
@@ -258,6 +236,9 @@ private fun StatusCard(
     splitPackages: String,
     /** 隧道建立时刻（毫秒）。只在 running 且 > 0 时显示已运行时长 */
     startedAt: Long = 0L,
+    /** 实际生效的出口节点名（不是中间那层策略组） */
+    nodeName: String = "",
+    onOpenProxies: () -> Unit = {},
     onToggle: () -> Unit,
     onRetry: () -> Unit = {},
 ) {
@@ -329,6 +310,40 @@ private fun StatusCard(
                         color = scheme.primary,
                         maxLines = 1,
                     )
+                }
+
+                // 出口节点：和「已接管流量 / 已运行多久」是同一组问题 —— 现在流量从哪出去。
+                // 之前它单独占一张卡（一行节点名 + 切换），和这张卡语义重复，还多占一格屏幕。
+                // 这里用最轻的一行：小圆点 + 节点名 + 右侧「切换」，不抢状态标题的层级。
+                if (nodeName.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Dot(if (running) Good else scheme.onSurfaceVariant, size = 6)
+                        RowSpacer(6)
+                        Text(
+                            nodeName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (error != null) scheme.onErrorContainer else scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        // 内层 clickable 会先消费事件，所以点「切换」只跳代理页，不会顺手把连接关掉
+                        Text(
+                            "切换",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (error != null) scheme.onErrorContainer else scheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onOpenProxies() }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
 
                 // 内核起不来时给一个明确的重试入口，而不是让用户干等

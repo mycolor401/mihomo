@@ -162,3 +162,95 @@ class ProxiesTest {
         assertTrue(parseConnections(root("""{"connections":[{"metadata":{}}]}""")).isEmpty())
     }
 }
+
+    /* ---------- 生效组 / 生效节点 / 组排序 ---------- */
+
+    private fun group(name: String, now: String, items: List<String> = emptyList()) =
+        ProxyGroup(name, "Selector", now, items.map { ProxyItem(it, "Shadowsocks", 0, true) })
+
+    private fun matchRule(proxy: String) = RuleItem("Match", "", proxy)
+
+    @Test
+    fun `生效组取 MATCH 规则指向的组而不是字母序第一个`() {
+        val groups = listOf(
+            group("GLOBAL", "节点选择"),
+            group("节点选择", "HK 01"),
+            group("自动选择", "JP 01"),
+        )
+        val rules = listOf(RuleItem("DomainSuffix", "cn", "DIRECT"), matchRule("节点选择"))
+
+        assertEquals("节点选择", effectiveGroupName(groups, rules))
+    }
+
+    @Test
+    fun `规则里找不到 MATCH 时退到第一个非 GLOBAL 组`() {
+        val groups = listOf(group("GLOBAL", "x"), group("A", "n1"), group("B", "n2"))
+
+        assertEquals("A", effectiveGroupName(groups, emptyList()))
+        // MATCH 指向的组不在列表里（配置刚切完、还没同步）也不能当生效组
+        assertEquals("A", effectiveGroupName(groups, listOf(matchRule("已不存在的组"))))
+    }
+
+    @Test
+    fun `全局模式下生效组是 GLOBAL`() {
+        val groups = listOf(group("GLOBAL", "x"), group("节点选择", "HK 01"))
+        val rules = listOf(matchRule("节点选择"))
+
+        assertEquals("GLOBAL", effectiveGroupName(groups, rules, "global"))
+        // 规则模式下仍然是 MATCH 指向的那组
+        assertEquals("节点选择", effectiveGroupName(groups, rules, "rule"))
+    }
+
+    @Test
+    fun `生效节点沿套娃组一路钻到真正的节点`() {
+        // 顺畅网络 → 自动选择 → 美国-住宅04，只显示组的 now 会停在中间那层
+        val groups = listOf(
+            group("顺畅网络", "自动选择"),
+            group("自动选择", "美国-住宅04"),
+            group("GLOBAL", "顺畅网络"),
+        )
+        val rules = listOf(matchRule("顺畅网络"))
+
+        assertEquals("美国-住宅04", effectiveNode(groups, rules))
+    }
+
+    @Test
+    fun `生效节点遇到环不会死循环`() {
+        val groups = listOf(group("A", "B"), group("B", "A"))
+        val rules = listOf(matchRule("A"))
+
+        // 钻不出真节点就退回当前名，绝不能卡死界面
+        assertEquals("A", effectiveNode(groups, rules))
+    }
+
+    @Test
+    fun `空分组与空 now 都不抛异常`() {
+        assertEquals("", effectiveGroupName(emptyList(), emptyList()))
+        assertEquals("", effectiveNode(emptyList(), emptyList()))
+        val blank = listOf(group("组", ""))
+        assertEquals("组", effectiveGroupName(blank, listOf(matchRule("组"))))
+        assertEquals("组", effectiveNode(blank, listOf(matchRule("组"))))
+    }
+
+    @Test
+    fun `组排序把生效组置顶 GLOBAL 沉底`() {
+        val groups = listOf(
+            group("GLOBAL", "x"),
+            group("故障转移", "n1"),
+            group("顺畅网络", "n2"),
+            group("自动选择", "n3"),
+        )
+        val ordered = orderGroups(groups, listOf(matchRule("顺畅网络")))
+
+        assertEquals(listOf("顺畅网络", "故障转移", "自动选择", "GLOBAL"), ordered.map { it.name })
+    }
+
+    @Test
+    fun `全局模式排序时 GLOBAL 被提到最前而不是沉底`() {
+        val groups = listOf(group("A", "n1"), group("GLOBAL", "n2"))
+        val ordered = orderGroups(groups, listOf(matchRule("A")), "global")
+
+        // 此时 GLOBAL 就是生效组，排第一不算矛盾 —— head 与 tail 不能重复收同一组
+        assertEquals(listOf("GLOBAL", "A"), ordered.map { it.name })
+        assertEquals(2, ordered.size)
+    }

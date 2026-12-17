@@ -41,6 +41,79 @@ internal fun parseProxies(root: JsonObject?): List<ProxyGroup> {
     }.sortedBy { it.name }
 }
 
+/**
+ * 实际生效的策略组名。
+ *
+ * 依据是内核的终端规则（MATCH）指向哪个组 —— 那才是「没被前面的规则捞走的流量」
+ * 最终交给谁。规则模式下 GLOBAL 不参与（它只在全局模式生效），所以不能拿
+ * 「groups 里第一个」当生效组：那个顺序是字母序，跟流量走向无关。
+ */
+internal fun effectiveGroupName(
+    groups: List<ProxyGroup>,
+    rules: List<RuleItem>,
+    mode: String = "rule",
+): String {
+    if (groups.isEmpty()) return ""
+    val names = groups.mapTo(HashSet()) { it.name }
+    // 全局模式下决定走向的是 GLOBAL 组本身（MATCH 之类的规则不参与），
+    // 这时候「生效组」就是它 —— 否则界面会展开一个规则组的节点，让人以为改它有用。
+    if (mode == "global" && "GLOBAL" in names) return "GLOBAL"
+    val target = rules.lastOrNull { it.type.equals("Match", ignoreCase = true) }?.proxy.orEmpty()
+    if (target.isNotBlank() && target in names) return target
+    // 拿不到规则（内核刚起、/rules 还没拉到）时退到第一个非 GLOBAL 组
+    return groups.firstOrNull { it.name != "GLOBAL" }?.name.orEmpty()
+}
+
+/**
+ * 实际生效的节点名。
+ *
+ * 从生效组出发沿 `now` 一路往下钻，直到落在一个真正的节点上 ——
+ * 机场配置常见套娃组（顺畅网络 → 自动选择 → 美国-住宅04），
+ * 只显示组的 now 会停在中间那层「自动选择」上，用户看不到真正的出口。
+ *
+ * @param mode 内核当前模式：global 时从 GLOBAL 组往下钻（那时它才生效）
+ */
+internal fun effectiveNode(
+    groups: List<ProxyGroup>,
+    rules: List<RuleItem>,
+    mode: String = "rule",
+): String {
+    val byName = groups.associateBy { it.name }
+    // 起点统一交给 effectiveGroupName：它已经处理了 global 模式回落到 GLOBAL 的分支，
+    // 这里再判一次只会出现「两处规则不一致」的隐患。
+    val start = effectiveGroupName(groups, rules, mode)
+    if (start.isBlank()) return ""
+
+    var name = start
+    val seen = HashSet<String>()
+    while (seen.add(name)) {
+        val group = byName[name] ?: return name // 不是组 → 已经是真节点
+        val next = group.now
+        if (next.isBlank()) return name
+        name = next
+    }
+    return name // 组里套出了环（异常配置）：退回当前名，别死循环
+}
+
+/**
+ * 策略组的展示顺序：实际生效的组置顶，GLOBAL 沉到最后。
+ *
+ * GLOBAL 只在全局模式下决定走向，规则模式下列在第一个会让人以为它才是当前在用的组；
+ * 其余组保持解析出来的原顺序（parseProxies 已按名字排过）。
+ */
+internal fun orderGroups(
+    groups: List<ProxyGroup>,
+    rules: List<RuleItem>,
+    mode: String = "rule",
+): List<ProxyGroup> {
+    if (groups.isEmpty()) return emptyList()
+    val effective = effectiveGroupName(groups, rules, mode)
+    val head = groups.filter { it.name == effective }
+    val tail = groups.filter { it.name == "GLOBAL" && it.name != effective }
+    val middle = groups.filter { it.name != effective && it.name != "GLOBAL" }
+    return head + middle + tail
+}
+
 /** 延迟取 history 数组最后一条的 delay（核心测速后追加），没有就是 0 = 未测。 */
 internal fun lastDelay(node: JsonObject?): Int {
     val history = node.arr("history") ?: return 0

@@ -344,8 +344,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 没必要每 2 秒拉一次（一个订阅几百条规则，白耗）。
         val rules = if (pullProxies) parseRules(client.call("/rules").obj()) else _state.value.rules
         val connRoot = client.call("/connections").obj()
+        // 当前节点 = 真正在用的那个出口节点，不是「第一个非空 now」。
+        // 之前取 groups 里第一个有 now 的，那是字母序的第一个组（GLOBAL 或 自动选择），
+        // 既然有套娃组（顺畅网络 → 自动选择 → 美国-住宅04），这么取常常落在中间层，
+        // 主页显示「自动选择」而实际出口是某个具体节点 —— 会让人以为显示错了。
         val current = if (pullProxies) {
-            groups.map { it.now }.firstOrNull { it.isNotEmpty() } ?: ""
+            effectiveNode(groups, rules, mode)
         } else {
             _state.value.currentProxy
         }

@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as rowItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -33,7 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -44,7 +45,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -52,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -64,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import dev.jishu.mihomo.data.ProxyGroup
 import dev.jishu.mihomo.data.ProxyItem
 import dev.jishu.mihomo.data.UiState
+import dev.jishu.mihomo.data.effectiveGroupName
+import dev.jishu.mihomo.data.orderGroups
 
 /**
  * 代理页：两列卡片网格。
@@ -83,15 +84,22 @@ fun ProxiesScreen(
     onTestNode: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
-    // 首个策略组默认展开：一进来就能看见节点，不用先点一下才知道里面有什么。
-    // 只在首次有分组时铺一次默认值，之后用户的展开/收起状态以他自己点的为准
-    // （用 remember 而不是 rememberSaveable：这是「初始值」，转屏后不必重放）。
-    val expanded = remember { mutableStateMapOf<String, Boolean>() }
-    remember(state.groups.firstOrNull()?.name) {
-        state.groups.firstOrNull()?.name?.let { first ->
-            if (!expanded.containsKey(first)) expanded[first] = true
-        }
+    // 分组顺序：实际生效的那组置顶，GLOBAL 沉到最后（规则模式下它不参与走向）
+    val ordered = remember(state.groups, state.rules, state.mode) {
+        orderGroups(state.groups, state.rules, state.mode)
     }
+    val effectiveGroup = remember(state.groups, state.rules, state.mode) {
+        effectiveGroupName(state.groups, state.rules, state.mode)
+    }
+    // 默认展开实际生效的那组（规则模式下 = MATCH 指向的组）。
+    // picked 是用户手动点的结果，"" 表示全收起；null 时跟着生效组走 ——
+    // 换订阅 / 切模式后生效组变了，默认展开也跟着变。
+    var picked by remember(state.groups.isNotEmpty()) { mutableStateOf<String?>(null) }
+    // 换订阅后旧组名可能已不存在：不校验的话会拿一个不存在的组去筛节点，
+    // 结果是「胶囊一个都没高亮 + 下面节点全空白」。空串是「全收起」，要保留。
+    val groupNames = remember(ordered) { ordered.mapTo(HashSet()) { it.name } }
+    val pickedValid = picked?.takeIf { it.isEmpty() || it in groupNames }
+    val expandedGroup = pickedValid ?: effectiveGroup
     val scheme = MaterialTheme.colorScheme
     // 搜索词用 rememberSaveable：转屏 / 切 tab 回来不该把用户输入清掉
     var query by rememberSaveable { mutableStateOf("") }
@@ -103,16 +111,15 @@ fun ProxiesScreen(
     var needFocus by remember { mutableStateOf(false) }
     val keyword = query.trim()
 
-    val expandSnapshot = expanded.toMap()
-    val rows = remember(state.groups, expandSnapshot, keyword) {
+    // 搜索中：跨组平铺；不搜索：只铺当前展开那一组的节点
+    val rows = remember(ordered, expandedGroup, keyword) {
         buildList {
             if (keyword.isNotEmpty()) {
-                // 搜索中：跨组平铺，不再按展开状态分层 ——
                 // 用户找的是「某个名字的节点」，不该先去猜它在哪个组里。
                 // 同一个节点可能出现在多个组（自动选择 / 顺畅网络 / GLOBAL），
-                // 按 节点名+组名 去重，避免同一张卡出现好几遍。
+                // 按 节点名去重，避免同一张卡出现好几遍。
                 val seen = HashSet<String>()
-                state.groups.forEach { group ->
+                ordered.forEach { group ->
                     group.items
                         .filter { it.name.contains(keyword, ignoreCase = true) }
                         .forEach { item ->
@@ -120,12 +127,8 @@ fun ProxiesScreen(
                         }
                 }
             } else {
-                state.groups.forEach { group ->
-                    add(TabRow.Group(group))
-                    if (expandSnapshot[group.name] == true) {
-                        group.items.forEach { add(TabRow.Node(group, it)) }
-                    }
-                }
+                val group = ordered.firstOrNull { it.name == expandedGroup } ?: return@buildList
+                group.items.forEach { add(TabRow.Node(group, it)) }
             }
         }
     }
@@ -275,57 +278,54 @@ fun ProxiesScreen(
             }
         }
 
+        // 分组横条：只写组名的小胶囊，横着排一行（搜索时让位给结果）。
+        // 点哪个展开哪个，再点一次收起；默认展开的是实际生效的那组。
+        if (ordered.isNotEmpty() && keyword.isEmpty()) {
+            item(key = "groups", span = { GridItemSpan(maxLineSpan) }) {
+                GroupChips(
+                    groups = ordered,
+                    selected = expandedGroup,
+                    onPick = { name -> picked = if (expandedGroup == name) "" else name },
+                )
+            }
+        }
+
         items(
             items = rows,
             key = { row ->
                 when (row) {
-                    is TabRow.Group -> "g:${row.group.name}"
                     is TabRow.Node -> "n:${row.group.name}:${row.item.name}"
                     is TabRow.Match -> "m:${row.group.name}:${row.item.name}"
                 }
             },
-            // 组头占满整行，节点各占一格 —— 否则组头会被挤进半行
-            span = { row ->
-                when (row) {
-                    is TabRow.Group -> GridItemSpan(maxLineSpan)
-                    else -> GridItemSpan(1)
-                }
-            },
         ) { row ->
-            when (row) {
-                is TabRow.Group -> GroupCard(
-                    group = row.group,
-                    expanded = expanded[row.group.name] == true,
-                    // GLOBAL 组只在全局模式下真的决定走向；规则模式下点它换节点没有任何效果，
-                    // 但四个组都显示同一个当前节点，用户会以为选了就有用。
-                    inactiveHint = state.mode != "global" && row.group.name == "GLOBAL",
-                    onToggle = { expanded[row.group.name] = expanded[row.group.name] != true },
-                )
+            // 展开/收起时节点块整体淡入淡出，位置变化也跟着动画走
+            Box(Modifier.animateItem()) {
+                when (row) {
+                    is TabRow.Node -> NodeCard(
+                        item = row.item,
+                        selected = row.item.name == row.group.now,
+                        onClick = { onSelect(row.group.name, row.item.name) },
+                        onPing = { onTestNode(row.item.name) },
+                        testing = row.item.name in state.testingNodes,
+                    )
 
-                is TabRow.Node -> NodeCard(
-                    item = row.item,
-                    selected = row.item.name == row.group.now,
-                    onClick = { onSelect(row.group.name, row.item.name) },
-                    onPing = { onTestNode(row.item.name) },
-                    testing = row.item.name in state.testingNodes,
-                )
-
-                // 搜索结果：卡片下多挂一行组名，告诉用户「点它会改哪个组的选择」
-                is TabRow.Match -> NodeCard(
-                    item = row.item,
-                    selected = row.item.name == row.group.now,
-                    onClick = { onSelect(row.group.name, row.item.name) },
-                    onPing = { onTestNode(row.item.name) },
-                    testing = row.item.name in state.testingNodes,
-                    groupLabel = row.group.name,
-                )
+                    // 搜索结果：卡片下多挂一行组名，告诉用户「点它会改哪个组的选择」
+                    is TabRow.Match -> NodeCard(
+                        item = row.item,
+                        selected = row.item.name == row.group.now,
+                        onClick = { onSelect(row.group.name, row.item.name) },
+                        onPing = { onTestNode(row.item.name) },
+                        testing = row.item.name in state.testingNodes,
+                        groupLabel = row.group.name,
+                    )
+                }
             }
         }
     }
 }
 
 private sealed interface TabRow {
-    data class Group(val group: ProxyGroup) : TabRow
     data class Node(val group: ProxyGroup, val item: ProxyItem) : TabRow
 
     /** 搜索结果里的节点：平铺展示，不挂在任何展开的分组下。 */
@@ -374,71 +374,81 @@ private fun TestPill(
     }
 }
 
-/** 策略组卡头：占满一整行，点开/收起组内节点。 */
+/**
+ * 策略组横条：一排只有组名的小胶囊，点哪个展开哪个。
+ *
+ * 之前的四张整宽卡片每张都写着「组名 / 当前节点 / N 个」，方向一致、内容相似，
+ * 四条叠在一起就把节点区顶到屏幕下面去了。收成胶囊后一行放得下四五个组，
+ * 组名本身才是选组的依据（当前节点在下面展开的节点列表里能看到）。
+ */
 @Composable
-private fun GroupCard(
-    group: ProxyGroup,
-    expanded: Boolean,
-    inactiveHint: Boolean,
-    onToggle: () -> Unit,
+private fun GroupChips(
+    groups: List<ProxyGroup>,
+    selected: String,
+    onPick: (String) -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val arrow by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(200),
-        label = "arrow",
-    )
-
-    SectionCard(modifier = Modifier.clickable(onClick = onToggle)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    group.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(3.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        group.now.ifBlank { "未选择" },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (group.now.isBlank()) scheme.onSurfaceVariant else scheme.primary,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Text(
-                        "  ·  ${group.items.size} 个",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                }
-                if (inactiveHint) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "仅全局模式生效，规则模式下选它无效",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant.copy(alpha = 0.75f),
-                        maxLines = 1,
-                    )
-                }
-            }
-
-            // 组级测速按钮去掉了：四个组的「测速」长得一模一样，
-            // 顶上已有「全部测速」，重复入口只让页面变吵。
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                Icons.Default.KeyboardArrowDown,
-                contentDescription = if (expanded) "收起" else "展开",
-                tint = scheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp).rotate(arrow),
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        rowItems(items = groups, key = { it.name }) { group ->
+            GroupChip(
+                name = group.name,
+                selected = group.name == selected,
+                onClick = { onPick(group.name) },
             )
         }
     }
+}
+
+/**
+ * 单个分组胶囊，宽度跟着文字走（不铺满，不抢视线）。
+ *
+ * 动效三处，都在 150~220ms 内，不弹不跳：
+ *  - 底色／描边随选中渐变（PrimaryContainer ↔ 玻璃底）；
+ *  - 文字颜色渐变；
+ *  - 选中的那颗轻微放大（1.0 → 1.04），给「点到了」一个确认感。
+ */
+@Composable
+private fun GroupChip(name: String, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val bg by animateColorAsState(
+        targetValue = if (selected) scheme.primaryContainer.copy(alpha = 0.85f) else GlassSurface,
+        animationSpec = tween(180),
+        label = "chipBg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+        animationSpec = tween(180),
+        label = "chipFg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (selected) scheme.primary.copy(alpha = 0.45f) else GlassBorder,
+        animationSpec = tween(180),
+        label = "chipBorder",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.04f else 1f,
+        animationSpec = tween(200),
+        label = "chipScale",
+    )
+
+    Text(
+        name,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        color = fg,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .scale(scale)
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            // 只给左右内边距：竖向 7dp 让胶囊高度贴着文字，不会显得胖
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    )
 }
 
 /**
