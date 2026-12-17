@@ -1,19 +1,22 @@
-# build 失败 @ 2026-12-17T15:36:45Z
+# build 失败 @ 2026-12-17T16:00:35Z
 
-- commit: f758ef6ab9b105ad42b83cb7e76fb0a783ec8fed
-- run: 50089524241
-- go: go version go1.26.11 linux/amd64
+- commit: 124f54006578440d30095a99cf43277c06e2f153
+- run: 50093574828
+- go: go version go1.26.12 linux/amd64
 - sdk: /usr/local/lib/android/sdk
 - ndk: /usr/local/lib/android/sdk/ndk/27.3.13750724
 
 ## 步骤轨迹（最后一行 = 卡住的位置）
 ```
-STEP sdk-env 15:33:03
-STEP ndk 15:33:03
-STEP gomobile-install 15:33:03
-STEP go-get-tool 15:33:12
-STEP bind 15:33:13
-STEP unit-test 15:35:04
+STEP sdk-env 15:52:52
+STEP ndk 15:52:52
+STEP gomobile-install 15:52:52
+STEP go-get-tool 15:53:01
+STEP bind 15:53:03
+STEP unit-test 15:55:43
+STEP keystore 15:57:53
+STEP assemble 15:57:54
+STEP verify-apk 16:00:24
 ```
 
 ## /tmp/sdk-probe.log
@@ -38,6 +41,8 @@ android-37.2
 android-37.2-beta1
 android-37.2-beta2
 android-37.2-beta3
+android-37.2-ext25
+android-38.0-beta1
 --- build-tools ---
 34.0.0
 35.0.0
@@ -110,10 +115,10 @@ Daemon will be stopped at the end of the build
 > Task :app:parseDebugLocalResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
-> Task :app:processDebugManifestForPackage
-> Task :app:javaPreCompileDebug
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
-> Task :app:javaPreCompileDebugUnitTest FROM-CACHE
+> Task :app:javaPreCompileDebug
+> Task :app:javaPreCompileDebugUnitTest
+> Task :app:processDebugManifestForPackage
 > Task :app:processDebugResources
 
 > Task :app:compileDebugKotlin
@@ -124,32 +129,92 @@ w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mi
 w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:394:26 'val allNetworks: (Array<Network!>..Array<out Network!>)' is deprecated. Deprecated in Java.
 
 > Task :app:compileDebugJavaWithJavac NO-SOURCE
-> Task :app:processDebugJavaRes
 > Task :app:bundleDebugClassesToRuntimeJar
 > Task :app:bundleDebugClassesToCompileJar
+> Task :app:processDebugJavaRes
 > Task :app:compileDebugUnitTestKotlin
 > Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
 > Task :app:processDebugUnitTestJavaRes
-
 > Task :app:testDebugUnitTest
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1797522951325.json
 
-ProxiesTestKt > initializationError FAILED
-    org.junit.runners.model.InvalidTestClassError at ParentRunner.java:525
+BUILD SUCCESSFUL in 2m 8s
+22 actionable tasks: 22 executed
+```
 
-37 tests completed, 1 failed
+## /tmp/gradle.log
+```
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:buildKotlinToolingMetadata
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preReleaseBuild UP-TO-DATE
+> Task :app:checkReleaseAarMetadata
+> Task :app:generateReleaseResValues FROM-CACHE
+> Task :app:mapReleaseSourceSetPaths
+> Task :app:generateReleaseResources
+> Task :app:packageReleaseResources
+> Task :app:parseReleaseLocalResources FROM-CACHE
+> Task :app:createReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksRelease FROM-CACHE
+> Task :app:processReleaseMainManifest
+> Task :app:processReleaseManifest
+> Task :app:javaPreCompileRelease FROM-CACHE
+> Task :app:extractProguardFiles
+> Task :app:mergeReleaseJniLibFolders
+> Task :app:processReleaseManifestForPackage
+> Task :app:mergeReleaseResources
+> Task :app:mergeReleaseNativeLibs
+> Task :app:checkReleaseDuplicateClasses
+> Task :app:processReleaseResources
+> Task :app:mergeReleaseArtProfile
 
-> Task :app:testDebugUnitTest FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1797521710040.json
+> Task :app:stripReleaseDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so, libgojni.so.
 
-FAILURE: Build failed with an exception.
+> Task :app:mergeReleaseStartupProfile
+> Task :app:mergeReleaseShaders
+> Task :app:extractReleaseNativeSymbolTables
+> Task :app:mergeReleaseNativeDebugMetadata NO-SOURCE
+> Task :app:compileReleaseShaders NO-SOURCE
+> Task :app:generateReleaseAssets UP-TO-DATE
+> Task :app:mergeReleaseAssets
+> Task :app:compressReleaseAssets
+> Task :app:extractReleaseVersionControlInfo
+> Task :app:collectReleaseDependencies
+> Task :app:convertLinkedResourcesToProtoRelease
+> Task :app:sdkReleaseDependencyData
+> Task :app:validateSigningRelease
+> Task :app:writeReleaseAppMetadata
+> Task :app:writeReleaseSigningConfigVersions
 
-* What went wrong:
-Execution failed for task ':app:testDebugUnitTest'.
-> There were failing tests. See the report at: file:///home/runner/work/mihomo/mihomo/android/app/build/reports/tests/testDebugUnitTest/index.html
+> Task :app:compileReleaseKotlin
+w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/AppsScreen.kt:106:35 'val Icons.Filled.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.ArrowBack.
+w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/HomeScreen.kt:87:40 'val Icons.Filled.List: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.List.
+w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/MihomoApp.kt:66:29 'val Icons.Filled.List: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.List.
+w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/RulesScreen.kt:86:35 'val Icons.Filled.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.ArrowBack.
+w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:394:26 'val allNetworks: (Array<Network!>..Array<out Network!>)' is deprecated. Deprecated in Java.
 
-* Try:
-> Run with --scan to get full insights.
+> Task :app:compileReleaseJavaWithJavac NO-SOURCE
+> Task :app:generateReleaseLintVitalReportModel
+> Task :app:mergeReleaseGeneratedProguardFiles
+> Task :app:processReleaseJavaRes
+> Task :app:expandReleaseArtProfileWildcards
+> Task :app:mergeReleaseJavaResource
+> Task :app:lintVitalAnalyzeRelease
+> Task :app:minifyReleaseWithR8
+> Task :app:lintVitalReportRelease
+> Task :app:lintVitalRelease
+> Task :app:compileReleaseArtProfile
+> Task :app:shrinkReleaseRes
+> Task :app:convertShrunkResourcesToBinaryRelease
+> Task :app:optimizeReleaseResources
+> Task :app:packageRelease
+> Task :app:createReleaseApkListingFileRedirect
+> Task :app:assembleRelease
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_7-1797523077959.json
 
-BUILD FAILED in 1m 39s
-22 actionable tasks: 21 executed, 1 from cache
+BUILD SUCCESSFUL in 2m 29s
+49 actionable tasks: 45 executed, 4 from cache
 ```
