@@ -113,6 +113,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 「连接中」超时守护：卡住就自动回落到未连接并报错。 */
     private var connectWatchdog: Job? = null
 
+    /** 代理链路健康检查连续失败次数，任一次成功立即清零。 */
+    private var healthFailures = 0
+
+    /** 上一次「健康检查触发自动重建」的时刻，用来冷却，避免节点挂了时反复重建 */
+    private var lastAutoRebuildAt = 0L
+
     init {
         _profiles.value = store.profiles()
         _activeProfileId.value = prefs.activeProfileId
@@ -234,9 +240,68 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /* ---------- 轮询 ---------- */
 
     private suspend fun pollLoop() {
+        var lastHealthAt = 0L
         while (currentCoroutineContext().isActive) {
             refresh()
+            // 健康检查：TUN 还在、界面显示已连接，但内核其实已经出不去流量时自动重建隧道。
+            // 触发场景实测：手机夜间省电后底层网络重置，内核出站 socket 粘在旧网卡上，
+            // 日志里整屏 dial tcp ... i/o timeout / write udp ... operation not permitted，
+            // 而 UI 依旧显示「已连接」，用户看到的就是「连着穿云但手机没网」。
+            val now = System.currentTimeMillis()
+            if (now - lastHealthAt >= HEALTH_INTERVAL) {
+                lastHealthAt = now
+                chargeHealthCheck()
+            }
             delay(POLL_INTERVAL)
+        }
+    }
+
+    /**
+     * 连着 VPN 时探一下代理是否真的通；连续失败就到点重建隧道。
+     *
+     * 只在「VPN 已连接」时才探 —— 没连的时候本来就不通，探了没意义还扰民。
+     * 探测走内核 mixed-port（不是直连），这样测的是「代理链路通不通」而不是本机网通不通。
+     */
+    private suspend fun chargeHealthCheck() = withContext(Dispatchers.IO) {
+        if (!MihomoVpnService.active) {
+            healthFailures = 0
+            return@withContext
+        }
+        val ok = runCatching { probeProxy() }.getOrDefault(false)
+        if (ok) {
+            healthFailures = 0
+            return@withContext
+        }
+        healthFailures++
+        Log.w(TAG, "代理链路健康检查失败 $healthFailures/$HEALTH_FAIL_THRESHOLD")
+        if (healthFailures >= HEALTH_FAIL_THRESHOLD) {
+            healthFailures = 0
+            // 冷却：节点自己挂了（而不是本地网络变了）时，重建也没用。
+            // 不冷却就会每 1 分钟重建一次隧道，白耗电还一直弹「重连中」。
+            val now = System.currentTimeMillis()
+            if (now - lastAutoRebuildAt < AUTO_REBUILD_COOLDOWN) {
+                Log.i(TAG, "健康检查失败，但刚重建过，跳过本次")
+                return@withContext
+            }
+            lastAutoRebuildAt = now
+            Log.i(TAG, "代理连续 $HEALTH_FAIL_THRESHOLD 次探测失败，自动重建隧道")
+            MihomoVpnService.rebuildNow(getApplication())
+        }
+    }
+
+    /** 经内核 mixed-port 探一个 204 小页面，返回是否通。 */
+    private fun probeProxy(): Boolean {
+        val port = prefs.mixedPort
+        if (port <= 0) return false
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
+        val client = OkHttpClient.Builder()
+            .proxy(proxy)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+        return client.newCall(Request.Builder().url(TEST_URL).head().build()).execute().use { resp ->
+            resp.isSuccessful
         }
     }
 
@@ -935,6 +1000,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val DEFAULT_PORT = 19090
         private const val TEST_URL = "https://www.gstatic.com/generate_204"
         private const val AUTO_UPDATE_INTERVAL = 6 * 60 * 60 * 1000L
+
+        /** 健康检查间隔：太密会白白耗电耗流量，太疏断网后要等很久才自愈 */
+        private const val HEALTH_INTERVAL = 30_000L
+        /** 连续几次失败才认为「断了」并重建 —— 偶发抖动不算 */
+        private const val HEALTH_FAIL_THRESHOLD = 2
+        /** 两次自动重建之间的最小间隔：节点自己挂了时不能反复重建 */
+        private const val AUTO_REBUILD_COOLDOWN = 3 * 60 * 1000L
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")
         private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")
         private val LOG_LEVEL_NAMES = listOf("silent", "error", "warning", "info", "debug", "verbose")

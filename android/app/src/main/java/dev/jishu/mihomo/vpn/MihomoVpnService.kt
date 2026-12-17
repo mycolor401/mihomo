@@ -5,6 +5,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -19,8 +23,10 @@ import dev.jishu.mihomo.data.Prefs
 import dev.jishu.mihomo.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -36,8 +42,16 @@ import java.io.File
  */
 class MihomoVpnService : VpnService() {
 
-    
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 底层网络监听：手机换网时自动把隧道重建一次 */
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    /** 当前隧道下面垫着的那个网络。同一个网络重复回调不算变化，不重建 */
+    private var underlyingNetwork: Network? = null
+
+    /** 去抖用的重建任务：换网回调会连着来好几次 */
+    private var rebuildJob: Job? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -54,6 +68,11 @@ class MihomoVpnService : VpnService() {
                     stopSelf()
                 }
                 return START_NOT_STICKY
+            }
+            ACTION_REBUILD -> {
+                // 健康检查判定链路已经死了：原地重建一次（不 stopSelf，保持前台）
+                scope.launch { rebuildTunnel("健康检查失败") }
+                return START_STICKY
             }
         }
         startForegroundCompat()
@@ -120,6 +139,13 @@ class MihomoVpnService : VpnService() {
             prefs.lastStartAt = System.currentTimeMillis()
             notify("已连接")
             Log.i(TAG, "tunnel up, fd=$fd, port=$port, stack=${prefs.tunStack}, mtu=${prefs.mtu}")
+
+            // 记住当前底层网络并开始监听换网。
+            // 不这么做的话，手机底层网络一换代（蜂窝重注册 / 夜间省电后重置），
+            // 内核出站 socket 还粘在旧网络上，DNS 和代理全部超时，
+            // 而 UI 依旧显示「已连接」——用户看到的就是「连着但没网」。
+            attachUnderlyingNetwork()
+            startNetworkWatch()
         } catch (t: Throwable) {
             Log.e(TAG, "tunnel start failed", t)
             lastError = t.message ?: t.javaClass.simpleName
@@ -276,8 +302,123 @@ class MihomoVpnService : VpnService() {
 
     override fun onDestroy() {
         active = false
+        stopNetworkWatch()
         scope.cancel()
         super.onDestroy()
+    }
+
+    /* ---------- 底层网络跟随（换网自愈） ---------- */
+
+    /**
+     * 把当前底层网络告诉系统（VpnService.setUnderlyingNetworks）。
+     *
+     * 不设会让系统认为 VPN 下面「没有网络」，某些 ROM 在换网后就不再给 VPN
+     * 递包；设成真实那张网卡，路由语义才对。
+     */
+    private fun attachUnderlyingNetwork() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val net = runCatching {
+            val all = cm.allNetworks ?: return@runCatching null
+            // 优先挑已验证可上网的那张；挑不到就退而求其次任选一张非 VPN 的
+            var fallback: Network? = null
+            for (n in all) {
+                val caps = cm.getNetworkCapabilities(n) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return@runCatching n
+                if (fallback == null) fallback = n
+            }
+            fallback
+        }.getOrNull()
+
+        if (net != null) {
+            underlyingNetwork = net
+            runCatching { setUnderlyingNetworks(arrayOf(net)) }
+                .onFailure { Log.w(TAG, "setUnderlyingNetworks 失败", it) }
+            Log.i(TAG, "底层网络已绑定: $net")
+        }
+    }
+
+    /**
+     * 监听底层网络变化。手机换网（蜂窝重注册 / Wi-Fi↔蜂窝 / 夜间省电后重置）
+     * 时自动重建一次隧道。
+     *
+     * 为什么必须做：内核出站 socket 在换网后还粘在旧网卡上，DNS 和代理全部超时，
+     * 但 TUN 还在、UI 还显示「已连接」——用户看到的就是「连着穿云但手机没网」，
+     * 得手动断开重连才好。实测日志证据：
+     *   write udp 198.18.0.1:42729->119.29.29.29:53: operation not permitted
+     *   dial tcp 209.9.201.117:443: i/o timeout（整屏如此）
+     *
+     * 注意要过滤掉 VPN 自身的网络：VPN 起来后系统默认网络就是 VPN，
+     * 不过滤会自己触发自己，无限重建。
+     */
+    private fun startNetworkWatch() {
+        if (networkCallback != null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            // 用单参 onAvailable（API 21+）：双参重载是 API 29 才有的，
+            // 项目 minSdk 26，用双参在 26~28 上直接崩。caps 自己查一次。
+            override fun onAvailable(network: Network) {
+                val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
+                if (network == underlyingNetwork) return
+                scheduleRebuild("新网络可用")
+            }
+
+            override fun onLost(network: Network) {
+                if (network != underlyingNetwork) return
+                // 原网络没了：只清掉记录，不立刻重建 —— 这时候还没有新网络可用，
+                // 重建出来的隧道也出不去。等新网络 onAvailable 再重建
+                underlyingNetwork = null
+                Log.i(TAG, "底层网络断开，等新网络可用再重建")
+            }
+        }
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching { cm.registerNetworkCallback(req, cb) }
+            .onSuccess {
+                networkCallback = cb
+                Log.i(TAG, "开始监听底层网络变化")
+            }
+            .onFailure { Log.w(TAG, "注册网络回调失败", it) }
+    }
+
+    private fun stopNetworkWatch() {
+        rebuildJob?.cancel()
+        rebuildJob = null
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+    }
+
+    /** 换网回调会连着来好几次（onAvailable + onCapabilitiesChanged），去抖一下再重建 */
+    private fun scheduleRebuild(reason: String) {
+        rebuildJob?.cancel()
+        rebuildJob = scope.launch {
+            delay(REBUILD_DEBOUNCE_MS)
+            rebuildTunnel(reason)
+        }
+    }
+
+    /**
+     * 原地重建隧道：停内核 → 重新建 TUN → 重新装载配置。
+     *
+     * 不走「stop/start 服务」那条路：stopSelf 之后本实例的 scope 会被 cancel，
+     * 延迟里等待的协程直接被取消，重启就断了。原地重载不依赖服务实例存活。
+     */
+    private fun rebuildTunnel(reason: String) {
+        if (!active || starting) return
+        // 先置 starting，挡住 ViewModel 在建网期间写「无 TUN 配置」把隧道覆盖掉。
+        // 这里不把 starting 复位：紧接着的 runTunnel() 自己会置 true 并在 finally 里复位，
+        // 中间留出空窗的话别的协程可能趁机插进来写配置。
+        starting = true
+        active = false
+        Log.i(TAG, "重建隧道（$reason）")
+        notify("重连中")
+        runCatching { Core.stop() }
+            .onFailure { Log.w(TAG, "重建前停内核失败", it) }
+        runTunnel()
     }
 
     /* ---------- 前台通知 ---------- */
@@ -341,9 +482,14 @@ class MihomoVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1001
         private const val FOREGROUND_TYPE = 0x40000000 // FOREGROUND_SERVICE_TYPE_SPECIAL_USE
 
+        /** 换网回调连着来好几次（onAvailable + onCapabilitiesChanged），等它安静这么久再重建 */
+        private const val REBUILD_DEBOUNCE_MS = 1200L
+
         const val ACTION_START = "dev.jishu.mihomo.action.START"
         const val ACTION_STOP = "dev.jishu.mihomo.action.STOP"
         const val ACTION_CANCEL = "dev.jishu.mihomo.action.CANCEL"
+        /** 原地重建隧道（换网自愈 / 健康检查失败时用），不改连接状态 */
+        const val ACTION_REBUILD = "dev.jishu.mihomo.action.REBUILD"
 
         // TUN 地址不是随便选的：内核（mihomo parseTun）会拿 dns.fake-ip-range
         // 的首地址派生 TUN 的 IPv4 地址 = PrefixFrom(fakeIP, 30)，而上游把
@@ -399,6 +545,18 @@ class MihomoVpnService : VpnService() {
         /** 连接尚未建立时取消：清掉前台通知但不建 TUN。 */
         fun cancel(context: Context) {
             val intent = Intent(context, MihomoVpnService::class.java).setAction(ACTION_CANCEL)
+            runCatching { context.startService(intent) }
+        }
+
+        /**
+         * 让正在跑的隧道原地重建一次（健康检查连续失败时由 ViewModel 调用）。
+         *
+         * 走 Intent 而不是静态持实例：省一个 Context 泄漏点，也和
+         * start/stop/cancel 保持同一套路子。
+         */
+        fun rebuildNow(context: Context) {
+            if (!active) return
+            val intent = Intent(context, MihomoVpnService::class.java).setAction(ACTION_REBUILD)
             runCatching { context.startService(intent) }
         }
     }

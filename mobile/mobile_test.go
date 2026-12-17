@@ -44,12 +44,15 @@ func TestBuildConfigInjectsTunDescriptor(t *testing.T) {
 	if tun["mtu"] != 8500 {
 		t.Errorf("tun.mtu 应为 8500，实际 %v", tun["mtu"])
 	}
-	// 无 root 环境下改系统路由会失败，这两项必须是 false
+	// 路由由 VpnService 层接管（Builder.addRoute），内核侧不能自己去改系统路由
 	if tun["auto-route"] != false {
 		t.Errorf("tun.auto-route 必须为 false，实际 %v", tun["auto-route"])
 	}
-	if tun["auto-detect-interface"] != false {
-		t.Errorf("tun.auto-detect-interface 必须为 false，实际 %v", tun["auto-detect-interface"])
+	// 出口接口必须自动探测：关掉时内核出站 socket 会粘在旧网卡上，
+	// 手机底层网络一换代（蜂窝重注册 / 夜间省电后重置）就整机断流 ——
+	// 表现是「连着 VPN 但没网」，日志里整屏 i/o timeout + operation not permitted。
+	if tun["auto-detect-interface"] != true {
+		t.Errorf("tun.auto-detect-interface 必须为 true，实际 %v", tun["auto-detect-interface"])
 	}
 }
 
