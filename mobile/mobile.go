@@ -18,6 +18,7 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/listener"
 	"github.com/metacubex/mihomo/log"
 )
 
@@ -722,6 +723,16 @@ func Stop() {
 	executor.Shutdown()
 	started = false
 	log.Infoln("[APP] mihomo stopped")
+}
+
+// TunUp 内核当前是否真的接管着一个 TUN。
+//
+// 为什么不能靠「看得到 tun0 判断」：VpnService.establish() 一返回 tun0 就出现了，
+// 那时内核还没接管（甚至可能根本不接管）。必须问内核自己 ——
+// 否则会出现界面显示「已接管流量」、实际没有内核读 TUN 的假连接，
+// 表现是能连上但所有域名都解析不了（DNS 投进 198.18.0.2 没人应答）。
+func TunUp() bool {
+	return listener.TunListening()
 }
 
 // Home 返回当前工作目录。

@@ -512,10 +512,19 @@ func ReCreateTun(tunConf LC.Tun, tunnel C.Tunnel) {
 		}
 	}()
 
-	if tunConf.Equal(LastTunConf) {
-		if tunLister != nil { // some default value in dialer maybe changed when config reload, reset at here
-			tunLister.OnReload()
-		}
+	// 只有「旧监听器还在」时，配置相同才能跳过重建。
+	//
+	// 以前只看 tunConf.Equal(LastTunConf)：Shutdown 已经把 tunLister 关掉置 nil 了，
+	// 但 LastTunConf 还留着上一轮的配置。而 FileDescriptor 存的是 fd 号，
+	// 断开后操作系统会把刚释放的号码原样发回来 —— 下次连着时新 fd 号常和上一轮
+	// 完全一样（实测 140 → 140），Equal 判定「配置没变」直接 return：
+	//   · 新 fd 没人接管，又被 Kotlin 侧 detachFd 交出去 → 永远不关（泄漏）
+	//   · tun0 不消失，系统认为 VPN 还连着（下拉通知栏一直挂 VPN）
+	//   · 新隧道没有内核在读，DNS 投进 198.18.0.2 无人应答
+	//     → 界面显示「已接管流量」，实际报 Unable to resolve host
+	if tunLister != nil && tunConf.Equal(LastTunConf) {
+		// some default value in dialer maybe changed when config reload, reset at here
+		tunLister.OnReload()
 		return
 	}
 
@@ -725,5 +734,24 @@ func closeTunListener() {
 }
 
 func Cleanup() {
+	// 整段在 tunMux 里：和 ReCreateTun 串行。
+	// 分开写会有窗口 —— 一边刚 closeTunListener 把 tunLister 置 nil，
+	// 另一边 ReCreateTun 正好进来看到 nil、又拿旧的 LastTunConf 比，判断就乱了。
+	tunMux.Lock()
+	defer tunMux.Unlock()
 	closeTunListener()
+	// 连配置快照一起清掉：内核已经全停了，留着它只会让下一次 ReCreateTun
+	// 拿新配置和这份陈旧的比（fd 号复用就会撞上，见 ReCreateTun 的说明）。
+	LastTunConf = LC.Tun{}
+}
+
+// TunListening 内核当前是否真的接管着一个 TUN。
+//
+// 给 Android 侧用：establish() 之后 tun0 一定会出现（那是 VpnService 建的），
+// 所以「看得到 tun0」不能证明内核接管了 fd。只有这个才算数 ——
+// 否则会出现界面显示已连接、实际没有内核在读 TUN 的假连接。
+func TunListening() bool {
+	tunMux.Lock()
+	defer tunMux.Unlock()
+	return tunLister != nil
 }

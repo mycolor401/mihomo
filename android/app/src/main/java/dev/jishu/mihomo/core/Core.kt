@@ -120,6 +120,16 @@ object Core {
     }
 
     /**
+     * 内核当前是否真的接管着一个 TUN。
+     *
+     * 不能靠「看得到 tun0 判断」：VpnService.establish() 一返回 tun0 就出现了，
+     * 那时内核还没接管（甚至可能根本不接管）。必须问内核自己，否则会出现
+     * 界面显示「已接管流量」、实际没有内核读 TUN 的假连接 ——
+     * 表现就是连上了但所有域名都解析不了（DNS 投进 198.18.0.2 没人应答）。
+     */
+    fun tunUp(): Boolean = runCatching { Go.tunUp() }.getOrDefault(false)
+
+    /**
      * 设置 DNS 预设（"system" / "doh"）。
      *
      * 必须在 Core.load 之前调用才生效 —— 它只影响配置装配阶段的 nameserver 取值。

@@ -225,48 +225,33 @@ class MihomoVpnService : VpnService() {
     }
 
     /**
-     * 轮询确认内核真的把 tun0 建起来了（不只是接口存在，还得是 UP）。
+     * 轮询确认内核真的接管了 TUN。
      *
-     * 内核侧 TUN 启动失败时，VpnService.Builder.establish() 已经先把 tun0 建出来了，
-     * 接口会一直在、只是 state DOWN。所以只判「接口存在」会误判成功 ——
-     * v2.0.21 就是这样：内核报 Start TUN listening error（netlink 被禁），
-     * 界面却显示「已接管流量」，实际一个包都出不去。
+     * 判据只有一条：问内核自己（Core.tunUp → listener.TunListening）。
+     *
+     * 不能看 tun0 接口 —— VpnService.Builder.establish() 一返回系统就把 tun0 建好了，
+     * 那时内核还没接管（甚至根本不会接管）。v2.0.21 踩过 netlink 被禁导致 TUN 起不来、
+     * 界面却显示「已接管流量」；v2.0.22 改成判 tun0 isUp 也只是治了症状。
+     *
+     * 真正的坑在 v2.0.23 查到的 fd 号复用：断开后系统会把刚释放的 fd 号原样发回来，
+     * 而内核拿 FileDescriptor 和上一轮配置比，撞上相同号码就判「配置没变」跳过重建
+     * （listener.ReCreateTun）—— 新 fd 没人接管、tun0 不消失、DNS 无人应答。
+     * 那一版已修内核，这里再加一道「内核说了才算」的校验兜住。
      */
     private fun waitTunUpOrThrow() {
-        // 观测手段本身要先可用：某些 ROM 的 untrusted_app 域枚举不到接口，
-        // 那种情况下「看不到 tun0」不代表失败，硬报错反而把正常连接卡死。
-        if (!interfaceEnumerationWorks()) return
-
         repeat(32) { // 最多 ~8s：实测内核建 TUN 需要 0~3s
             // 用户中途点了断开：立刻收手，别让人等满 8 秒
             if (shuttingDown) error("连接已取消")
-            val up = runCatching {
-                java.net.NetworkInterface.getByName("tun0")?.isUp == true
-            }.getOrDefault(false)
-            if (up) return
+            // 内核接管成功
+            if (runCatching { Core.tunUp() }.getOrDefault(false)) return
             Thread.sleep(250)
         }
         error(
-            "TUN 启动失败：tun0 没有起来（接口还在但没 UP，说明内核没接管它）。" +
+            "TUN 启动失败：内核没有接管 TUN（tun0 接口在但内核没读它）。" +
                 "常见原因见日志面板的 Start TUN listening error",
         )
     }
 
-    /** 能否正常枚举本机接口：列出一个非 lo 的接口才说明这个视图可信。 */
-    private fun interfaceEnumerationWorks(): Boolean {
-        return try {
-            val e = java.net.NetworkInterface.getNetworkInterfaces() ?: return false
-            var ok = false
-            while (e.hasMoreElements() && !ok) {
-                val ni = e.nextElement() ?: continue
-                val name = ni.name ?: continue
-                if (name != "lo") ok = true
-            }
-            ok
-        } catch (t: Throwable) {
-            false
-        }
-    }
 
     /**
      * 建立 TUN。

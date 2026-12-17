@@ -275,3 +275,14 @@ func TestBuildConfigDefaultsModeWhenAbsent(t *testing.T) {
 		t.Errorf("缺省应为 rule，实际 %v", doc["mode"])
 	}
 }
+
+// 没有装载 TUN 时 TunUp 必须为 false。
+//
+// Android 侧靠它判断「内核是否真的接管了隧道」：不能看 tun0 接口 ——
+// VpnService.establish() 一返回系统就把 tun0 建好了，那时内核还没接管。
+// 只看接口会把「内核没接管」误判成连接成功。
+func TestTunUpFalseWithoutTun(t *testing.T) {
+	if TunUp() {
+		t.Error("没有装载 TUN 时 TunUp 应为 false")
+	}
+}
