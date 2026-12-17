@@ -1,19 +1,19 @@
-# build 失败 @ 2026-12-16T14:51:04Z
+# build 失败 @ 2026-12-17T15:36:45Z
 
-- commit: 73da12247e2bf1fb8045e51562dae8300af4c3ca
-- run: 49823979738
+- commit: f758ef6ab9b105ad42b83cb7e76fb0a783ec8fed
+- run: 50089524241
 - go: go version go1.26.11 linux/amd64
 - sdk: /usr/local/lib/android/sdk
 - ndk: /usr/local/lib/android/sdk/ndk/27.3.13750724
 
 ## 步骤轨迹（最后一行 = 卡住的位置）
 ```
-STEP sdk-env 14:48:02
-STEP ndk 14:48:02
-STEP gomobile-install 14:48:02
-STEP go-get-tool 14:48:10
-STEP bind 14:48:12
-STEP unit-test 14:49:56
+STEP sdk-env 15:33:03
+STEP ndk 15:33:03
+STEP gomobile-install 15:33:03
+STEP go-get-tool 15:33:12
+STEP bind 15:33:13
+STEP unit-test 15:35:04
 ```
 
 ## /tmp/sdk-probe.log
@@ -104,50 +104,52 @@ Daemon will be stopped at the end of the build
 > Task :app:mapDebugSourceSetPaths
 > Task :app:generateDebugResources
 > Task :app:packageDebugResources
+> Task :app:mergeDebugResources
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug
 > Task :app:parseDebugLocalResources
-> Task :app:mergeDebugResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
-> Task :app:preDebugUnitTestBuild UP-TO-DATE
-> Task :app:javaPreCompileDebug
-> Task :app:javaPreCompileDebugUnitTest
 > Task :app:processDebugManifestForPackage
+> Task :app:javaPreCompileDebug
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest FROM-CACHE
 > Task :app:processDebugResources
 
-> Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:9 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:12 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:13 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:29 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:30 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:36 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:38 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:45 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:46 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:48 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:53 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:67 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:68 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:75 Syntax error: Expecting member declaration.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:75 Function declaration must have a name.
-e: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/data/AppViewModel.kt:757:77 Suspend function 'suspend fun reloadWithoutTun(): Unit' should be called only from a coroutine or another suspend function.
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1797432599849.json
+> Task :app:compileDebugKotlin
+w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/AppsScreen.kt:106:35 'val Icons.Filled.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.ArrowBack.
+w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/HomeScreen.kt:87:40 'val Icons.Filled.List: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.List.
+w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/MihomoApp.kt:66:29 'val Icons.Filled.List: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.List.
+w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/ui/RulesScreen.kt:86:35 'val Icons.Filled.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.ArrowBack.
+w: file:///home/runner/work/mihomo/mihomo/android/app/src/main/java/dev/jishu/mihomo/vpn/MihomoVpnService.kt:394:26 'val allNetworks: (Array<Network!>..Array<out Network!>)' is deprecated. Deprecated in Java.
+
+> Task :app:compileDebugJavaWithJavac NO-SOURCE
+> Task :app:processDebugJavaRes
+> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:compileDebugUnitTestKotlin
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processDebugUnitTestJavaRes
+
+> Task :app:testDebugUnitTest
+
+ProxiesTestKt > initializationError FAILED
+    org.junit.runners.model.InvalidTestClassError at ParentRunner.java:525
+
+37 tests completed, 1 failed
+
+> Task :app:testDebugUnitTest FAILED
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_6-1797521710040.json
 
 FAILURE: Build failed with an exception.
 
 * What went wrong:
-Execution failed for task ':app:compileDebugKotlin'.
-> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
-   > Compilation error. See log for more details
+Execution failed for task ':app:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///home/runner/work/mihomo/mihomo/android/app/build/reports/tests/testDebugUnitTest/index.html
 
 * Try:
-> Run with --stacktrace option to get the stack trace.
-> Run with --info or --debug option to get more log output.
 > Run with --scan to get full insights.
-> Get more help at https://help.gradle.org.
 
-BUILD FAILED in 1m 7s
-16 actionable tasks: 16 executed
+BUILD FAILED in 1m 39s
+22 actionable tasks: 21 executed, 1 from cache
 ```
