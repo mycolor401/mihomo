@@ -46,9 +46,21 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_AUTO_START, false)
         set(value) = sp.edit().putBoolean(KEY_AUTO_START, value).apply()
 
+    /**
+     * 本次连接的起点（用户主动连上那一刻）。
+     *
+     * 自动重建隧道（换网 / 健康检查）不会改它 —— 用户没有断开过，
+     * 「已运行」就该一直涨。之前的写法是每次隧道建好就覆盖，
+     * 节点挂了触发的自动重建把一整天清成了 27 分钟。
+     */
     var lastStartAt: Long
         get() = sp.getLong(KEY_LAST_START, 0L)
         set(value) = sp.edit().putLong(KEY_LAST_START, value).apply()
+
+    /** 本次隧道建立时刻（每次建 TUN 都刷新，含自动重建）。只用于排查与「本次隧道」展示 */
+    var tunnelUpAt: Long
+        get() = sp.getLong(KEY_TUNNEL_UP, 0L)
+        set(value) = sp.edit().putLong(KEY_TUNNEL_UP, value).apply()
 
     /** 分流模式：off 全量代理 / include 只代理选中 / exclude 排除选中 */
     var splitMode: String
@@ -104,6 +116,7 @@ class Prefs(context: Context) {
         private const val KEY_AUTO_START = "auto_start"
         private const val KEY_SECRET = "api_secret"
         private const val KEY_LAST_START = "last_start_at"
+        private const val KEY_TUNNEL_UP = "tunnel_up_at"
         private const val KEY_SPLIT_MODE = "split_mode"
         private const val KEY_SPLIT_PKGS = "split_packages"
         private const val KEY_PORT = "controller_port"

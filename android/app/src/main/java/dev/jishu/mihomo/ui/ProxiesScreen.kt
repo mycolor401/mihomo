@@ -67,11 +67,11 @@ import dev.jishu.mihomo.data.effectiveGroupName
 import dev.jishu.mihomo.data.orderGroups
 
 /**
- * 代理页：两列卡片网格。
+ * 代理页：三列卡片网格。
  *
  * 布局约定：
- *  - 每个策略组一张卡头，占满整行；展开后组内节点以两列网格平铺，
- *    一屏能看到两倍节点，扫延迟榜比长列表快得多；
+ *  - 顶部一排横向小胶囊列出所有策略组（默认展开实际生效的那组），点哪个展开哪个；
+ *    展开后组内节点以三列网格平铺，一屏能看到十几个节点，扫延迟榜比长列表快得多；
  *  - 卡片整块点 = 切换节点；右下角延迟胶囊单独点 = 只测这一个节点，
  *    两个点击区互不干扰（内层 clickable 会先消费事件）；
  *  - 延迟永远显示在固定位置，未测时显示「测速」，点它就是手动测一次。
@@ -134,11 +134,14 @@ fun ProxiesScreen(
     }
 
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+        // 三列：之前两列时一张卡 100dp 高、只放两行字，一屏只能看到 10 个节点，
+        // 机场动辄几十个节点得滑好几屏。三列把单卡等比压到 ~86dp，一屏能看 15 个，
+        // 卡片内部的分级（名称 → 类型 → 延迟）不变，只是整体缩了一号。
+        columns = GridCells.Fixed(3),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 8.dp, bottom = 24.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
             PageHeader(
@@ -389,7 +392,7 @@ private fun GroupChips(
 ) {
     LazyRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         rowItems(items = groups, key = { it.name }) { group ->
             GroupChip(
@@ -435,7 +438,9 @@ private fun GroupChip(name: String, selected: Boolean, onClick: () -> Unit) {
 
     Text(
         name,
-        style = MaterialTheme.typography.labelLarge,
+        // 胶囊从 labelLarge/14dp 收到 labelMedium/11dp：四五个组排一行时之前要滑才能看到
+        // 最后一个（GLOBAL 常常露半个），收窄后一屏能放下全部。
+        style = MaterialTheme.typography.labelMedium,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         color = fg,
         maxLines = 1,
@@ -446,13 +451,13 @@ private fun GroupChip(name: String, selected: Boolean, onClick: () -> Unit) {
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(50))
             .clickable(onClick = onClick)
-            // 只给左右内边距：竖向 7dp 让胶囊高度贴着文字，不会显得胖
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            // 只给左右内边距：竖向 5dp 让胶囊高度贴着文字，不会显得胖
+            .padding(horizontal = 11.dp, vertical = 5.dp),
     )
 }
 
 /**
- * 节点卡：两列网格里的一格。
+ * 节点卡：三列网格里的一格。
  *
  * 信息层级从上到下：名称 → 类型 → 延迟。
  * 延迟放在固定高度的底部行，并保证未测时也占位，
@@ -480,22 +485,24 @@ private fun NodeCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            // 固定高度让两列卡片底线对齐（图片里就是一排排齐的）。
+            // 固定高度让三列卡片底线对齐（同排一格等高）。
             // 注意不能用 heightIn + Column 内 weight：LazyGrid 的 item 高度约束是无界的，
             // weight 会分不到空间，卡片会塌成只有标题。
-            .height(100.dp)
-            .clip(RoundedCornerShape(CardCorner))
+            // 两列时是 100dp，三列后每格宽度从 ~182dp 缩到 ~120dp，等比压到 86dp。
+            .height(86.dp)
+            .clip(RoundedCornerShape(16.dp))
             .background(bg)
-            .border(if (selected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(CardCorner))
+            .border(if (selected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 9.dp, vertical = 7.dp),
         // 名称在上、类型与延迟贴底，靠 SpaceBetween 拉开，不需要权重
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
             Text(
                 item.name,
-                style = MaterialTheme.typography.bodyMedium,
+                // 三列格子窄，bodyMedium 会把常用节点名挤成三行；labelMedium 小一号刚好一行一个词
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected) scheme.primary else scheme.onSurface,
                 // 机场节点名常带完了旗标和一长串倍率，两行足够且不至于把卡片撑变形
@@ -504,23 +511,23 @@ private fun NodeCard(
                 modifier = Modifier.weight(1f),
             )
             // 勾位常驻，避免选中时名称被挤窄换行
-            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
                 if (selected) {
                     Icon(
                         Icons.Default.Check,
                         contentDescription = "已选中",
                         tint = scheme.primary,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(13.dp),
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
                 // 搜索结果里把类型换成所在组名：用户要知道「点这张卡会改哪个组的选择」
@@ -594,11 +601,12 @@ private fun DelayPill(item: ProxyItem, testing: Boolean, onPing: () -> Unit) {
                 indication = null,
                 onClick = onPing,
             )
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 6.dp, vertical = 3.dp),
     ) {
         Text(
             if (testing) "测速中" else delayText(item),
-            style = MaterialTheme.typography.labelMedium,
+            // 三列后卡片只有 ~120dp 宽，labelMedium 会让「293ms」把类型文本挤没
+            style = MaterialTheme.typography.labelSmall,
             color = dColor,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

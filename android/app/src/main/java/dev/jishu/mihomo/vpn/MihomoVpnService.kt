@@ -111,11 +111,21 @@ class MihomoVpnService : VpnService() {
         // 新的启动请求（含 START_STICKY 被系统重启）：清掉上一轮的断开标记
         shuttingDown = false
         startForegroundCompat()
-        scope.launch { runTunnel() }
+        // 这次启动算不算「用户刚连上」：
+        //  - 系统 START_STICKY 重启（intent 为 null）：隧道本来就在，接着算，不清零；
+        //  - 带 keepSession 的启动（改 MTU / 分流后重建）：同理不算重新连接；
+        //  - 其余（用户点连接 / 开机自启）：是一次新的会话，把计时归零。
+        val keepSession = intent == null || intent.getBooleanExtra(EXTRA_KEEP_SESSION, false)
+        scope.launch { runTunnel(userInitiated = !keepSession) }
         return START_STICKY
     }
 
-    private fun runTunnel() {
+    /**
+     * @param userInitiated true = 用户主动连上（新会话，重置「已运行」计时）；
+     *   false = 自动重建 / 内部重启（接着算，不清零）。
+     *   故意不给默认值：两个调用点必须自己想清楚属于哪一种。
+     */
+    private fun runTunnel(userInitiated: Boolean) {
         // 整段加锁：和 shutdown()/rebuildTunnel() 串行。
         // 否则「断开」和「换网重建」并发时，一边刚拆完另一边又把 TUN 建回来。
         synchronized(tunnelLock) {
@@ -178,7 +188,13 @@ class MihomoVpnService : VpnService() {
             detachedTunFd = -1
             active = true
             lastError = null
-            prefs.lastStartAt = System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+            // 本次隧道建立时刻：换网 / 健康检查触发的自动重建都会刷新它，用于排查
+            prefs.tunnelUpAt = nowMs
+            // 「已运行」的起点只在用户主动连上时写。
+            // 自动重建（rebuildTunnel → runTunnel(userInitiated=false)）不写：
+            // 用户一直连着，计时就该一直涨，不能被后台重建清成 27 分钟。
+            if (userInitiated || prefs.lastStartAt <= 0L) prefs.lastStartAt = nowMs
             notify("已连接")
             Log.i(TAG, "tunnel up, fd=$fd, port=$port, stack=${prefs.tunStack}, mtu=${prefs.mtu}")
 
@@ -492,7 +508,8 @@ class MihomoVpnService : VpnService() {
             notify("重连中")
             runCatching { Core.stop() }
                 .onFailure { Log.w(TAG, "重建前停内核失败", it) }
-            runTunnel()
+            // 自动重建不算新会话：不刷新 lastStartAt，用户的「已运行」接着涨
+            runTunnel(userInitiated = false)
             // runTunnel 是同步的：返回就代表这轮建网结束了。
             // 它提前返回（比如期间用户点了断开）时 starting 会悬在 true，
             // 那样 ViewModel 的 preloadCore / reloadWithoutTun 会永远被挡在门外 ——
@@ -571,6 +588,12 @@ class MihomoVpnService : VpnService() {
         /** 原地重建隧道（换网自愈 / 健康检查失败时用），不改连接状态 */
         const val ACTION_REBUILD = "dev.jishu.mihomo.action.REBUILD"
 
+        /**
+         * startService 时的布尔 extra：true = 这次启动属于同一会话（改 MTU / 换内核栈等
+         * 内部重建），不要把「已运行」计时清零；默认 false，即用户主动连上，重新计时。
+         */
+        private const val EXTRA_KEEP_SESSION = "keep_session"
+
         // TUN 地址不是随便选的：内核（mihomo parseTun）会拿 dns.fake-ip-range
         // 的首地址派生 TUN 的 IPv4 地址 = PrefixFrom(fakeIP, 30)，而上游把
         // RawTun 的 inet4-address 字段注释掉了，配置里指定无效。
@@ -608,8 +631,16 @@ class MihomoVpnService : VpnService() {
         fun homeDirOf(context: Context): String =
             File(context.filesDir, "mihomo").apply { mkdirs() }.absolutePath
 
-        fun start(context: Context) {
-            val intent = Intent(context, MihomoVpnService::class.java).setAction(ACTION_START)
+        /**
+         * 启动隧道。
+         *
+         * @param keepSession true = 这次是内部重建（改 MTU / 内核栈 / 重载配置），
+         *   用户没有断开过，「已运行」计时接着走；false（默认）= 用户新连一次，重新计时。
+         */
+        fun start(context: Context, keepSession: Boolean = false) {
+            val intent = Intent(context, MihomoVpnService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_KEEP_SESSION, keepSession)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {

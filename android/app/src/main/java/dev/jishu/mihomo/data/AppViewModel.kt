@@ -119,6 +119,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 上一次「健康检查触发自动重建」的时刻，用来冷却，避免节点挂了时反复重建 */
     private var lastAutoRebuildAt = 0L
 
+    /**
+     * 连续自动重建的退避层级：0→3分钟、1→6分钟、2→12分钟、3+→30分钟。
+     *
+     * 节点自己挂了时重建救不回来，写死 3 分钟冷却会整夜反复重建（实测日志里
+     * 一晚上几十次 mihomo loaded）。退避后连败会沉到 30 分钟一次；
+     * 任意一次探测成功就归零（见 chargeHealthCheck）。
+     */
+    private var autoRebuildLevel = 0
+
     init {
         _profiles.value = store.profiles()
         _activeProfileId.value = prefs.activeProfileId
@@ -270,6 +279,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ok = runCatching { probeProxy() }.getOrDefault(false)
         if (ok) {
             healthFailures = 0
+            // 通了就把退避层级归零：下次再出问题重新从 3 分钟起
+            autoRebuildLevel = 0
             return@withContext
         }
         healthFailures++
@@ -277,14 +288,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (healthFailures >= HEALTH_FAIL_THRESHOLD) {
             healthFailures = 0
             // 冷却：节点自己挂了（而不是本地网络变了）时，重建也没用。
-            // 不冷却就会每 1 分钟重建一次隧道，白耗电还一直弹「重连中」。
+            // 用退避（3→6→12→30 分钟）而不是写死的 3 分钟 —— 节点挂了整夜
+            // 反复重建只会白耗电、刷日志、通知栏反复闪「重连中」。
             val now = System.currentTimeMillis()
-            if (now - lastAutoRebuildAt < AUTO_REBUILD_COOLDOWN) {
-                Log.i(TAG, "健康检查失败，但刚重建过，跳过本次")
+            val cooldown = autoRebuildDelayMs(autoRebuildLevel)
+            if (now - lastAutoRebuildAt < cooldown) {
+                Log.i(TAG, "健康检查失败，但刚重建过（冷却 ${cooldown / 60_000} 分钟），跳过本次")
                 return@withContext
             }
             lastAutoRebuildAt = now
-            Log.i(TAG, "代理连续 $HEALTH_FAIL_THRESHOLD 次探测失败，自动重建隧道")
+            autoRebuildLevel++
+            Log.i(
+                TAG,
+                "代理连续 $HEALTH_FAIL_THRESHOLD 次探测失败，自动重建隧道" +
+                    "（第 $autoRebuildLevel 次，下次冷却 ${autoRebuildDelayMs(autoRebuildLevel) / 60_000} 分钟）",
+            )
             MihomoVpnService.rebuildNow(getApplication())
         }
     }
@@ -806,12 +824,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * 停掉再起一遍隧道。用于改 MTU / 换内核栈 / geo 数据更新后让配置生效。
+     *
+     * keepSession=true：这是内部重建，用户没点过断开，「已运行」不该清零。
+     */
     fun restart() {
         val ctx = getApplication<Application>()
         MihomoVpnService.stop(ctx)
         viewModelScope.launch {
             delay(900)
-            MihomoVpnService.start(ctx)
+            MihomoVpnService.start(ctx, keepSession = true)
         }
     }
 
@@ -953,6 +976,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun beginConnecting() {
         // 每次新尝试都清掉上一次的失败原因，否则旧错误会永远挂在界面上
         MihomoVpnService.clearError()
+        // 用户手动重新连 = 新会话：退避层级也归零，别让上次连败的 30 分钟冷却拖累这次
+        autoRebuildLevel = 0
+        lastAutoRebuildAt = 0L
         _state.update { it.copy(connecting = true, lastError = null, coreError = null) }
         connectWatchdog?.cancel()
         connectWatchdog = viewModelScope.launch {
@@ -1027,8 +1053,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val HEALTH_INTERVAL = 30_000L
         /** 连续几次失败才认为「断了」并重建 —— 偶发抖动不算 */
         private const val HEALTH_FAIL_THRESHOLD = 2
-        /** 两次自动重建之间的最小间隔：节点自己挂了时不能反复重建 */
-        private const val AUTO_REBUILD_COOLDOWN = 3 * 60 * 1000L
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")
         private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")
         private val LOG_LEVEL_NAMES = listOf("silent", "error", "warning", "info", "debug", "verbose")
