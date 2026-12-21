@@ -462,6 +462,66 @@ fun SettingsCollapsibleHeader(
 }
 
 /**
+ * 胶囊按钮：替代方角的 Material Button / OutlinedButton。
+ *
+ * primary=true 用作主操作（实心主色），否则是次要操作（浅底 + 细描边）。
+ * 高度固定 38dp，比 Material 默认的 40dp 略矮，跟设置行的 52dp 节奏对得上。
+ */
+@Composable
+fun PillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    primary: Boolean = true,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.96f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "pillScale",
+    )
+    val bg = when {
+        !enabled -> scheme.surfaceVariant.copy(alpha = 0.5f)
+        primary -> scheme.primary
+        else -> scheme.primary.copy(alpha = 0.10f)
+    }
+    val fg = when {
+        !enabled -> scheme.onSurfaceVariant.copy(alpha = 0.5f)
+        primary -> scheme.onPrimary
+        else -> scheme.primary
+    }
+    val rim = if (primary || !enabled) Color.Transparent else scheme.primary.copy(alpha = 0.28f)
+
+    Box(
+        modifier = modifier
+            .scale(scale)
+            .height(38.dp)
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .border(1.dp, rim, RoundedCornerShape(50))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
  * 行内小胶囊：适合「全选 / 清空 / 取消」这类次要操作。
  *
  * 高度 28dp，和组标题那一行等高：放在标题右侧时不把标题行撑高，
