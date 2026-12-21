@@ -84,12 +84,8 @@ jobs:
               echo '```'
             done
           } > ci-logs/verify-failure.md
-          git config user.name "ci-bot"
-          git config user.email "ci@users.noreply.github.com"
-          git add -f ci-logs/verify-failure.md
-          git commit -m "ci: verify failure log [skip ci]" || true
-          # detached HEAD 直接 git push 会失败，必须显式指定目标分支
-          git push origin HEAD:Meta || true
+          # 不再提交回仓库：失败日志只留在 Actions 页面（本步骤摘要 + 上方各步骤的原始输出）
+          cat ci-logs/verify-failure.md >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: Build (arm64-v8a)
@@ -346,9 +342,5 @@ jobs:
               echo '```'
             done
           } > ci-logs/build-failure.md
-          git config user.name "ci-bot"
-          git config user.email "ci@users.noreply.github.com"
-          git add -f ci-logs/build-failure.md
-          git commit -m "ci: build failure log [skip ci]" || true
-          # detached HEAD 直接 git push 会失败，必须显式指定目标分支
-          git push origin HEAD:Meta || true
+          # 不再提交回仓库：失败日志只留在 Actions 页面（本步骤摘要 + 上方各步骤的原始输出）
+          cat ci-logs/build-failure.md >> "$GITHUB_STEP_SUMMARY"
