@@ -15,6 +15,21 @@ fun formatBytes(bytes: Long): String {
     return String.format(Locale.US, "%.1f %s", value, units[index])
 }
 
+/**
+ * 分流状态一句话说清，不暴露 include/exclude 这种内部词。
+ *
+ * 配置页的「按应用分流」行副标题用它：用户看到的应该是「只代理 3 个应用」，
+ * 而不是 `include:com.a,com.b,com.c`。纯函数，可单测。
+ */
+fun splitSummary(mode: String, packages: String): String {
+    val count = packages.split(',').count { it.isNotBlank() }
+    return when (mode) {
+        "include" -> if (count > 0) "只代理 $count 个应用" else "只代理选中的应用（未选）"
+        "exclude" -> if (count > 0) "排除 $count 个应用" else "排除选中的应用（未选）"
+        else -> "全部应用走代理"
+    }
+}
+
 /** 时长格式化：秒级到天级，紧凑显示。纯函数，可单测。 */
 fun formatDuration(millis: Long): String {
     if (millis <= 0) return "-"

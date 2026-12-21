@@ -38,4 +38,34 @@ class FormatTest {
         assertEquals("-", formatDuration(0))
         assertEquals("-", formatDuration(-1000))
     }
+
+    /* ---------------- splitSummary：配置页「按应用分流」行的副标题 ---------------- */
+
+    @Test
+    fun `全量代理时不提应用个数`() {
+        assertEquals("全部应用走代理", splitSummary("off", ""))
+        // 即使名单里还留着上次选的应用，off 模式下也不该显示「只代理 N 个」
+        assertEquals("全部应用走代理", splitSummary("off", "com.a,com.b"))
+    }
+
+    @Test
+    fun `include 与 exclude 各自数出应用个数`() {
+        assertEquals("只代理 2 个应用", splitSummary("include", "com.a,com.b"))
+        assertEquals("排除 1 个应用", splitSummary("exclude", "com.a"))
+    }
+
+    @Test
+    fun `名单为空时提示还没选`() {
+        assertEquals("只代理选中的应用（未选）", splitSummary("include", ""))
+        assertEquals("排除选中的应用（未选）", splitSummary("exclude", ""))
+    }
+
+    @Test
+    fun `多余逗号与空白不算应用`() {
+        // 「已选 1 个」不能因为结尾多打了个逗号就变成 2 个
+        assertEquals("只代理 1 个应用", splitSummary("include", "com.a,"))
+        assertEquals("只代理 2 个应用", splitSummary("include", "com.a, com.b"))
+        // 全是分隔符、没有实际包名时，等于没选
+        assertEquals("只代理选中的应用（未选）", splitSummary("include", " , , "))
+    }
 }

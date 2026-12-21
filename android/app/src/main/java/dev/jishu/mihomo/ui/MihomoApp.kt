@@ -282,9 +282,15 @@ fun SettingGroupLabel(text: String) {
 /**
  * 悬浮玻璃底栏。
  *
- * 液态玻璃的做法：半透明表面 + 顶部高光描边 + 带主色染色的投影 +
- * 会滑动的胶囊指示器 + 按压回弹。全部是图层叠加，不碰 RenderEffect
- * （真背景模糊要 API 31+，会把一半机型排除掉；而这套观感在低版本上也成立）。
+ * 液态玻璃的做法：半透明表面 + 受光侧高光描边 + 会滑动的胶囊指示器 + 按压回弹。
+ * 全部是图层叠加，不碰 RenderEffect（真背景模糊要 API 31+，会把一半机型排除掉；
+ * 而这套观感在低版本上也成立）。
+ *
+ * 那条「贯穿整屏的横线」是两件事叠出来的，这里都处理掉了：
+ *  1. 任何 elevation/shadow 都会在栏顶压出一条暗带 —— 所以一律不用 shadow；
+ *  2. 底栏区域的背景和页面内容背景是两个平面硬碰在一起 —— 这里给底栏背后
+ *     铺一层「透明 → 页面背景」的竖向渐变，内容滚到底时自然淡入底栏，
+ *     不再出现一条色差边。
  */
 @Composable
 private fun GlassBottomBar(
@@ -296,17 +302,18 @@ private fun GlassBottomBar(
     val dark = isSystemInDarkTheme()
     val barShape = RoundedCornerShape(30.dp)
 
+    // 上亮下暗：模拟一块从上方受光的玻璃板
     val surfaceBrush = Brush.verticalGradient(
         listOf(
-            scheme.surface.copy(alpha = if (dark) 0.92f else 0.96f),
-            scheme.surface.copy(alpha = if (dark) 0.76f else 0.84f),
+            scheme.surface.copy(alpha = if (dark) 0.90f else 0.95f),
+            scheme.surface.copy(alpha = if (dark) 0.72f else 0.80f),
         ),
     )
     // 顶部亮、底部暗的描边——玻璃边缘受光的那一侧才有高光
     val borderBrush = Brush.verticalGradient(
         listOf(
-            Color.White.copy(alpha = if (dark) 0.24f else 0.95f),
-            Color.White.copy(alpha = if (dark) 0.03f else 0.20f),
+            Color.White.copy(alpha = if (dark) 0.26f else 0.98f),
+            Color.White.copy(alpha = if (dark) 0.02f else 0.16f),
         ),
     )
 
@@ -314,7 +321,15 @@ private fun GlassBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            // 托底渐变：从页面背景透明到实心，内容滚到底时淡入底栏，消除硬边界
+            .background(
+                Brush.verticalGradient(
+                    0f to scheme.background.copy(alpha = 0f),
+                    0.55f to scheme.background.copy(alpha = 0.86f),
+                    1f to scheme.background,
+                ),
+            )
+            .padding(horizontal = 18.dp, vertical = 12.dp),
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -327,6 +342,23 @@ private fun GlassBottomBar(
                 .background(surfaceBrush)
                 .border(1.dp, borderBrush, barShape),
         ) {
+            // 顶部内侧一道更细的白线：玻璃的厚度感来自这个「上边缘反光」
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .padding(horizontal = 24.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = if (dark) 0.16f else 0.85f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    ),
+            )
+
             val slot = maxWidth / tabs.size
             // 指示器改成滑动而不是淡入淡出：切换 tab 时有一块胶囊跟着走，动效才连贯
             val indicatorX by animateDpAsState(
@@ -345,7 +377,20 @@ private fun GlassBottomBar(
                     .fillMaxHeight()
                     .padding(6.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(scheme.primary.copy(alpha = if (dark) 0.20f else 0.14f)),
+                    // 指示器也做成渐变：上浅下深，像一块被照亮的玻璃片而不是纯色块
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                scheme.primary.copy(alpha = if (dark) 0.26f else 0.18f),
+                                scheme.primary.copy(alpha = if (dark) 0.14f else 0.10f),
+                            ),
+                        ),
+                    )
+                    .border(
+                        1.dp,
+                        scheme.primary.copy(alpha = if (dark) 0.28f else 0.20f),
+                        RoundedCornerShape(24.dp),
+                    ),
             )
 
             Row(modifier = Modifier.fillMaxSize()) {

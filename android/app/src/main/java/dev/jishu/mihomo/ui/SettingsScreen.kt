@@ -3,12 +3,11 @@ package dev.jishu.mihomo.ui
 import android.content.Intent
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,22 +20,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,7 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,6 +52,7 @@ import dev.jishu.mihomo.data.ProfileMeta
 import dev.jishu.mihomo.data.UiState
 import dev.jishu.mihomo.data.UpdateChecker
 import dev.jishu.mihomo.data.formatBytes
+import dev.jishu.mihomo.data.splitSummary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -66,9 +60,18 @@ import java.util.Locale
 /**
  * 配置页。
  *
- * 设计原则：默认只显示普通用户真正会用到的东西 —— 导入订阅、看流量余额、分流开关。
- * 内核参数（TUN 栈 / MTU / 日志级别）全部收进折叠的「高级设置」，
- * 绝大多数人不需要知道它们存在，出问题时才展开。
+ * 结构照 iOS 设置页（inset-grouped）：组标题 → 一张圆角卡 → 组内细分隔线 → 组尾说明。
+ * 三条约定的目的都只有一个 —— 让用户扫一眼就知道「哪几行属于同一件事」：
+ *
+ *  1. 一行一件事。除了「订阅」那张卡要放输入框，其余每个卡内一行只干一件事；
+ *     原来的版本把输入框、三个按钮、一段说明塞进同一张卡，读起来没有节奏。
+ *  2. 所有行的右侧内容（开关 / 值 / 箭头）在同一个竖线上，竖向扫视时不会被
+ *     长度不一的按钮打断。
+ *  3. 用 SegmentedPicker 代替一排 Material FilterChip：胶囊 + 滑动指示更贴玻璃基调，
+ *     选项少时一次铺满整行，不用横滑。
+ *
+ * 分组顺序按「用户真会做的事」排：先订阅（必做），再分流（常做），
+ * 然后连接与启动，最后才是高级参数 —— 内核参数默认收起，绝大多数人不需要知道它们存在。
  */
 @Composable
 fun SettingsScreen(
@@ -83,493 +86,236 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    var url by rememberSaveable { mutableStateOf("") }
     var advancedOpen by rememberSaveable { mutableStateOf(false) }
     // 删除订阅不可撤销，订阅链接用户多半没备份，误删就得回去找机场要，所以先弹确认
     var pendingDelete by remember { mutableStateOf<ProfileMeta?>(null) }
+    val ctx = LocalContext.current
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 8.dp, bottom = 28.dp),
+        // 组之间的留白比组内行距大得多：视觉上分成几块，而不是一路堆到底
+        verticalArrangement = Arrangement.spacedBy(26.dp),
     ) {
 
-        item(key = "label_sub") { SettingGroupLabel("订阅") }
-        /* ---------- 添加订阅（唯一的主操作） ---------- */
-        item(key = "sub") {
-            SectionCard {
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = {
-                        Text("粘贴订阅链接", style = MaterialTheme.typography.bodySmall)
-                    },
-                    singleLine = true,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            vm.importSubscription(url)
-                            url = ""
-                        },
-                        enabled = url.isNotBlank() && !state.busy,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(if (state.busy) "处理中…" else "导入")
-                    }
-                    OutlinedButton(onClick = onScan, enabled = !state.busy) {
-                        Text("扫码")
-                    }
-                    // 别人把订阅二维码截图发过来时，手上没有第二台设备可以对着扫
-                    OutlinedButton(onClick = onPickImage, enabled = !state.busy) {
-                        Text("相册")
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "支持 Clash 配置、base64 订阅、ss / vmess / trojan / vless / hysteria2 链接。" +
-                        "「相册」可识别截图里的订阅二维码",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-        }
+        /* ---------------- 订阅 ---------------- */
+        item(key = "group_sub") {
+            Column(Modifier.fillMaxWidth()) {
+                GroupHeader("订阅")
 
-        /* ---------- 订阅列表 ---------- */
-        if (profiles.isNotEmpty()) {
-            item(key = "profiles") {
-                SectionCard {
-                    profiles.forEachIndexed { index, profile ->
-                        if (index > 0) {
-                            Spacer(Modifier.height(10.dp))
-                            HorizontalDivider(color = scheme.outlineVariant)
-                            Spacer(Modifier.height(10.dp))
-                        }
-                        ProfileRow(
-                            profile = profile,
-                            active = profile.id == activeProfileId,
-                            busy = state.busy,
-                            onActivate = { vm.activateProfile(profile.id) },
-                            onRefresh = { vm.refreshProfile(profile.id) },
-                            onDelete = { pendingDelete = profile },
-                        )
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    HorizontalDivider(color = scheme.outlineVariant)
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f)) {
-                            Text("自动更新", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "启动时若超过 6 小时未更新，自动拉取",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = vm.autoUpdate,
-                            onCheckedChange = vm::setAutoUpdate,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = scheme.onPrimary,
-                                checkedTrackColor = scheme.primary,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-
-        item(key = "label_split") { SettingGroupLabel("分流") }
-        /* ---------- 分流 ---------- */
-        item(key = "split") {
-            SectionCard(modifier = Modifier.clickable { onOpenApps() }) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("按应用分流", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            splitSummary(state.splitMode, state.splitPackages),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                    Text("设置", color = scheme.primary, style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
-
-        /* ---------- 分流规则（只读查看） ---------- */
-        item(key = "rules") {
-            SectionCard(modifier = Modifier.clickable { onOpenRules() }) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("分流规则", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            if (!state.coreUp) "内核未运行"
-                            else "共 ${state.rules.size} 条 · 按匹配顺序排列",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                    Text("查看", color = scheme.primary, style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
-
-        item(key = "label_sys") { SettingGroupLabel("连接与启动") }
-        /* ---------- 常规：开机自启 ---------- */
-        item(key = "general") {
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("开机自启", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "开机后自动连接上次的订阅与节点；首次需先在 App 内授权过 VPN",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = vm.autoStart,
-                        onCheckedChange = vm::setAutoStart,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = scheme.onPrimary,
-                            checkedTrackColor = scheme.primary,
-                        ),
+                // 第一张卡只放「添加」这一个主操作：输入框里右端内嵌导入按钮，
+                // 少一行按钮，也就少一次视线跳跃
+                SettingsCard {
+                    SubscriptionInput(
+                        busy = state.busy,
+                        onImport = { vm.importSubscription(it) },
+                        onScan = onScan,
+                        onPickImage = onPickImage,
                     )
                 }
+
+                if (profiles.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    GlassCard(corner = GroupCorner) {
+                        profiles.forEachIndexed { index, profile ->
+                            if (index > 0) SettingsDivider()
+                            ProfileRow(
+                                profile = profile,
+                                active = profile.id == activeProfileId,
+                                busy = state.busy,
+                                onActivate = { vm.activateProfile(profile.id) },
+                                onRefresh = { vm.refreshProfile(profile.id) },
+                                onDelete = { pendingDelete = profile },
+                            )
+                        }
+                        SettingsDivider()
+                        SettingsSwitchRow(
+                            title = "自动更新",
+                            subtitle = "启动时若超过 6 小时未更新，自动拉取",
+                            checked = vm.autoUpdate,
+                            onCheckedChange = vm::setAutoUpdate,
+                        )
+                    }
+                }
+
+                GroupFooter(
+                    "支持 Clash 配置、base64 订阅、ss / vmess / trojan / vless / hysteria2 链接。" +
+                        "「相册」可识别截图里的订阅二维码",
+                )
             }
         }
 
-        /* ---------- 断网保护 ---------- */
-        item(key = "killswitch") {
-            val ctx = LocalContext.current
-            // 每次都读系统设置：用户从系统页回来要立刻反映最新状态，不能缓存
+        /* ---------------- 分流 ---------------- */
+        item(key = "group_split") {
+            SettingsGroup(
+                title = "分流",
+                footer = null,
+            ) {
+                SettingsRow(
+                    title = "按应用分流",
+                    subtitle = splitSummary(state.splitMode, state.splitPackages),
+                    onClick = onOpenApps,
+                    showChevron = true,
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "分流规则",
+                    subtitle = if (!state.coreUp) "内核未运行"
+                    else "共 ${state.rules.size} 条 · 按匹配顺序排列",
+                    onClick = onOpenRules,
+                    showChevron = true,
+                )
+            }
+        }
+
+        /* ---------------- 连接与启动 ---------------- */
+        item(key = "group_sys") {
             val alwaysOn = vm.isAlwaysOnVpn()
             val blockNoVpn = vm.isBlockNoVpn()
-            SectionCard {
-                Text("断网保护", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(4.dp))
-                val status = when {
-                    alwaysOn && blockNoVpn -> "已开启"
-                    alwaysOn -> "部分开启"
-                    else -> "未开启"
-                }
-                val detail = when {
-                    alwaysOn && blockNoVpn ->
-                        "VPN 意外断开时会自动阻断流量，避免真实 IP 泄漏"
-                    alwaysOn ->
-                        "已设为常驻 VPN，但没勾选「阻止无 VPN 连接」，断开时仍会直连"
-                    else ->
-                        "VPN 断开时流量直接走本机网络，可能暴露真实 IP"
-                }
-                Text(
-                    status,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (alwaysOn && blockNoVpn) Good else scheme.onSurfaceVariant,
+            val statusText = when {
+                alwaysOn && blockNoVpn -> "已开启"
+                alwaysOn -> "部分开启"
+                else -> "未开启"
+            }
+            // 开着断网保护是好事（绿），部分开启是「有隐患但不至于没保护」（中性）
+            val statusColor = if (alwaysOn && blockNoVpn) Good else scheme.onSurfaceVariant
+
+            SettingsGroup(
+                title = "连接与启动",
+                footer = when {
+                    alwaysOn && blockNoVpn -> "VPN 意外断开时会自动阻断流量，避免真实 IP 泄漏"
+                    alwaysOn -> "已设为常驻 VPN，但没勾选「阻止无 VPN 连接」，断开时仍会直连"
+                    else -> "VPN 断开时流量直接走本机网络，可能暴露真实 IP。开启需用到系统的 VPN 设置页"
+                },
+            ) {
+                SettingsSwitchRow(
+                    title = "开机自启",
+                    subtitle = "开机后自动连接上次的订阅与节点；首次需先在 App 内授权过 VPN",
+                    checked = vm.autoStart,
+                    onCheckedChange = vm::setAutoStart,
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
+                SettingsDivider()
+                SettingsRow(
+                    title = "断网保护",
+                    value = statusText,
+                    valueColor = statusColor,
+                    showChevron = true,
+                    // 这是系统级能力，应用没法自己开，只能把用户送到设置页
                     onClick = {
-                        // 这是系统级能力，应用没法自己开，只能把用户送到设置页
                         runCatching {
                             ctx.startActivity(
                                 Intent("android.settings.VPN_SETTINGS")
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             )
                         }.onFailure {
-                            ctx.startActivity(
-                                Intent(android.provider.Settings.ACTION_SETTINGS)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
+                            runCatching {
+                                ctx.startActivity(
+                                    Intent(android.provider.Settings.ACTION_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
                         }
                     },
-                ) {
-                    Text("去系统设置")
-                }
+                )
             }
         }
 
-        /* ---------- 高级设置（默认收起） ---------- */
-        item(key = "advanced") {
-            val arrow by animateFloatAsState(
-                targetValue = if (advancedOpen) 180f else 0f,
-                animationSpec = tween(200),
-                label = "adv",
-            )
-            SectionCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { advancedOpen = !advancedOpen },
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("高级设置", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text(
-                            if (advancedOpen) "点击收起" else "一般不需要改",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(
-                        Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (advancedOpen) "收起" else "展开",
-                        tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp).rotate(arrow),
+        /* ---------------- 高级设置（默认收起） ---------------- */
+        item(key = "group_adv") {
+            Column(Modifier.fillMaxWidth()) {
+                GroupHeader("内核")
+                GlassCard(corner = GroupCorner) {
+                    SettingsCollapsibleHeader(
+                        title = "高级设置",
+                        subtitle = if (advancedOpen) "点击收起" else "TUN 栈 · MTU · DNS · 端口，一般不需要改",
+                        expanded = advancedOpen,
+                        onClick = { advancedOpen = !advancedOpen },
                     )
-                }
 
-                AnimatedVisibility(visible = advancedOpen) {
-                    Column {
-                        Spacer(Modifier.height(14.dp))
-
-                        OutlinedButton(
-                            onClick = { vm.applyAutoConfig() },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("恢复推荐配置", color = scheme.primary)
+                    AnimatedVisibility(visible = advancedOpen) {
+                        Column {
+                            SettingsDivider()
+                            // 恢复推荐配置：一行说明 + 右侧按钮，不再占一整块
+                            SettingsRow(
+                                title = "恢复推荐配置",
+                                subtitle = "Mixed 栈 · MTU 9000 · 日志信息级，保留当前分流",
+                                trailing = {
+                                    SmallAction("恢复", primary = true, onClick = vm::applyAutoConfig)
+                                },
+                            )
+                            SettingsDivider()
+                            // 分段选择器放在行内而不是整块：标签在左、选择在右，
+                            // 一眼就能对上「这一行在改什么」
+                            SettingChoiceRow(
+                                title = "TUN 栈",
+                                footer = "新设备上的兼容问题，换 Mixed 通常就好了",
+                                options = listOf(
+                                    "mixed" to "Mixed",
+                                    "gvisor" to "gVisor",
+                                    "system" to "System",
+                                ),
+                                selected = vm.tunStack,
+                                onSelect = vm::setTunStack,
+                            )
+                            SettingsDivider()
+                            MtuRow(vm = vm)
+                            SettingsDivider()
+                            SettingChoiceRow(
+                                title = "日志级别",
+                                options = listOf(
+                                    1 to "错误",
+                                    2 to "警告",
+                                    3 to "信息",
+                                    4 to "调试",
+                                ).map { (v, l) -> v.toString() to l },
+                                selected = vm.logLevel.toString(),
+                                onSelect = { vm.setLogLevel(it.toInt()) },
+                            )
+                            SettingsDivider()
+                            SettingChoiceRow(
+                                title = "DNS",
+                                footer = if (vm.dnsPreset == "doh")
+                                    "走 HTTPS 查询，防 DNS 污染与篡改；首包解析会略慢一点"
+                                else
+                                    "国内公共 DNS（明文 53）—— 最快，但在公共网络上可能被篡改",
+                                options = listOf("system" to "明文", "doh" to "DoH 加密"),
+                                selected = vm.dnsPreset,
+                                onSelect = vm::setDnsPreset,
+                            )
+                            SettingsDivider()
+                            PortRow(vm = vm)
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Mixed 栈 · MTU 9000 · 日志信息级，保留当前分流",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-
-                        Spacer(Modifier.height(16.dp))
-                        Text("TUN 栈", style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("mixed" to "Mixed", "gvisor" to "gVisor", "system" to "System").forEach { (v, l) ->
-                                FilterChip(
-                                    selected = vm.tunStack == v,
-                                    onClick = { vm.setTunStack(v) },
-                                    label = { Text(l) },
-                                    colors = chipColors(),
-                                    border = null,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "新设备上的兼容问题，换 Mixed 通常就好了",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-
-                        Spacer(Modifier.height(16.dp))
-                        MtuEditor(vm = vm)
-
-                        Spacer(Modifier.height(16.dp))
-                        Text("日志级别", style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(1 to "错误", 2 to "警告", 3 to "信息", 4 to "调试").forEach { (level, label) ->
-                                FilterChip(
-                                    selected = vm.logLevel == level,
-                                    onClick = { vm.setLogLevel(level) },
-                                    label = { Text(label) },
-                                    colors = chipColors(),
-                                    border = null,
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.height(16.dp))
-                        Text("DNS", style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("system" to "明文", "doh" to "DoH 加密").forEach { (v, l) ->
-                                FilterChip(
-                                    selected = vm.dnsPreset == v,
-                                    onClick = { vm.setDnsPreset(v) },
-                                    label = { Text(l) },
-                                    colors = chipColors(),
-                                    border = null,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            if (vm.dnsPreset == "doh")
-                                "走 HTTPS 查询，防 DNS 污染与篡改；首包解析会略慢一点"
-                            else
-                                "国内公共 DNS（明文 53）—— 最快，但在公共网络上可能被篡改",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-
-                        Spacer(Modifier.height(16.dp))
-                        PortEditor(vm = vm)
                     }
                 }
             }
         }
 
-        item(key = "label_other") { SettingGroupLabel("其他") }
-        /* ---------- 外观（一项） ---------- */
-        item(key = "appearance") {
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("跟随壁纸取色", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                "关闭则使用青蓝品牌色"
-                            } else {
-                                "需要 Android 12 及以上"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
+        /* ---------------- 其他 ---------------- */
+        item(key = "group_other") {
+            Column(Modifier.fillMaxWidth()) {
+                GroupHeader("其他")
+                GlassCard(corner = GroupCorner) {
+                    SettingsSwitchRow(
+                        title = "跟随壁纸取色",
+                        subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            "关闭则使用青蓝品牌色"
+                        } else {
+                            "需要 Android 12 及以上"
+                        },
                         checked = vm.dynamicColor,
                         onCheckedChange = onDynamicColorChange,
                         enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = scheme.onPrimary,
-                            checkedTrackColor = scheme.primary,
-                        ),
+                    )
+                    SettingsDivider()
+                    AppVersionRow(vm = vm, state = state)
+                    SettingsDivider()
+                    SettingsRow(
+                        title = "作者",
+                        value = "mycolor401",
+                        valueColor = scheme.primary,
                     )
                 }
-            }
-        }
-
-        /* ---------- 应用版本 + 关于（合成一张卡） ---------- */
-        item(key = "update") {
-            val ctx = LocalContext.current
-            // 先取成局部变量：后面在 lambda 里要用，属性直接做智能转换不如局部变量稳
-            val progress = state.updateProgress
-            val apkPath = state.updateApkPath
-            val newVersion = state.updateVersion
-            val updErr = state.updateError
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("应用版本", style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            // 顺序有讲究：错误优先于「发现新版本」——
-                            // 下载失败时 updateVersion 还在（供重试），不先判错误就会显示成一切正常
-                            when {
-                                progress != null ->
-                                    "正在下载 ${(progress * 100).toInt()}%"
-                                apkPath != null -> "下载完成，点右侧安装"
-                                updErr != null -> updErr
-                                newVersion != null -> "发现新版本 $newVersion"
-                                else -> "已是最新 · ${vm.appVersion}"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when {
-                                updErr != null -> scheme.error
-                                newVersion != null -> scheme.primary
-                                else -> scheme.onSurfaceVariant
-                            },
-                        )
-                    }
-
-                    when {
-                        progress != null -> {
-                            // 下载中：百分比 + 取消。之前只有一个光秃秃的百分比，
-                            // 下到一半想放弃没有出口，只能等它失败或下完。
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "${(progress * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = scheme.primary,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                TextButton(
-                                    onClick = { vm.cancelUpdate() },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text("取消", color = scheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-
-                        apkPath != null -> {
-                            OutlinedButton(onClick = {
-                                // 先要「安装未知来源应用」授权，没有就跳去授权页
-                                if (!UpdateChecker.canInstall(ctx)) {
-                                    runCatching { ctx.startActivity(UpdateChecker.installPermissionIntent(ctx)) }
-                                        .onFailure { vm.showError("无法打开安装权限设置") }
-                                } else {
-                                    runCatching {
-                                        ctx.startActivity(
-                                            UpdateChecker.installIntent(ctx, java.io.File(apkPath)),
-                                        )
-                                    }.onFailure { vm.showError("无法拉起安装器：${it.message}") }
-                                }
-                            }) {
-                                Text("安装")
-                            }
-                        }
-
-                        newVersion != null -> {
-                            OutlinedButton(onClick = { vm.downloadUpdate() }) {
-                                Text(if (updErr != null) "重试" else "下载")
-                            }
-                        }
-
-                        else -> {
-                            OutlinedButton(onClick = { vm.checkUpdate() }, enabled = !state.busy) {
-                                Text("检查更新")
-                            }
-                        }
-                    }
-                }
-
-                // 有新版本时可以忽略掉，不必强留
-                if (newVersion != null && apkPath == null) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { vm.dismissUpdate() }) {
-                            Text("暂不更新", color = scheme.onSurfaceVariant)
-                        }
-                    }
-                }
-
-                // 作者与内核版本并进同一张卡：都是「关于这个 App」的静态信息，
-                // 单独再占一张卡只是多一行留白
-                Spacer(Modifier.height(14.dp))
-                HorizontalDivider(color = scheme.outlineVariant)
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        "作者",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "mycolor401",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = scheme.primary,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    state.coreVersion.ifBlank { "内核未加载" } + " · GPL-3.0",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                )
+                GroupFooter(state.coreVersion.ifBlank { "内核未加载" } + " · GPL-3.0")
             }
         }
     }
@@ -594,83 +340,248 @@ fun SettingsScreen(
     }
 }
 
-/** MTU 单独抽出来，因为它需要本地输入状态。 */
+/**
+ * 订阅输入：输入框 + 右端内嵌的导入按钮 + 下方两个次要入口。
+ *
+ * 导入按钮放在框内右端（而不是单独一行），是因为它是这张卡唯一的主操作：
+ * 视线从「粘贴」到「点导入」不该换行。扫码/相册是备选路径，缩到下面一行小字旁边。
+ */
 @Composable
-private fun MtuEditor(vm: AppViewModel) {
+private fun SubscriptionInput(
+    busy: Boolean,
+    onImport: (String) -> Unit,
+    onScan: () -> Unit,
+    onPickImage: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
-    var text by rememberSaveable { mutableStateOf(vm.mtu.toString()) }
+    var url by rememberSaveable { mutableStateOf("") }
+    val canImport = url.isNotBlank() && !busy
 
-    Text("MTU", style = MaterialTheme.typography.bodyMedium)
-    Spacer(Modifier.height(6.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth()) {
         OutlinedTextField(
-            value = text,
-            onValueChange = { text = it.filter(Char::isDigit).take(5) },
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        )
-        Spacer(Modifier.width(10.dp))
-        Button(
-            onClick = {
-                text.toIntOrNull()?.let(vm::setMtu)
-                text = vm.mtu.toString()
+            value = url,
+            onValueChange = { url = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = {
+                Text("粘贴订阅链接", style = MaterialTheme.typography.bodySmall)
             },
-            enabled = text.toIntOrNull() != null,
-        ) {
-            Text("应用")
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            trailingIcon = {
+                if (canImport) {
+                    // 有内容才出现：空框上挂个死按钮只是噪音
+                    SmallAction(
+                        if (busy) "处理中" else "导入",
+                        primary = true,
+                        enabled = canImport,
+                        onClick = {
+                            onImport(url)
+                            url = ""
+                        },
+                    )
+                }
+            },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = scheme.primary.copy(alpha = 0.7f),
+                unfocusedBorderColor = scheme.outlineVariant,
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+            ),
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SmallAction("扫码", primary = false, enabled = !busy, onClick = onScan)
+            Spacer(Modifier.width(8.dp))
+            // 别人把订阅二维码截图发过来时，手上没有第二台设备可以对着扫
+            SmallAction("相册", primary = false, enabled = !busy, onClick = onPickImage)
         }
     }
 }
 
-/** 混合代理端口编辑：需要本地输入状态，所以单独抽出来（跟 MtuEditor 同款）。 */
+/**
+ * 行内的极小按钮。
+ *
+ * 不能直接用 PillButton：那货固定 38dp 高，塞进 52dp 的设置行里会把行撑高，
+ * 整组行距节奏就乱了。这里高度跟文字走（≈30dp），只加重左右内边距。
+ */
 @Composable
-private fun PortEditor(vm: AppViewModel) {
+private fun SmallAction(
+    text: String,
+    primary: Boolean,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val bg = when {
+        !enabled -> scheme.surfaceVariant.copy(alpha = 0.45f)
+        danger -> scheme.error.copy(alpha = 0.12f)
+        primary -> scheme.primary
+        else -> scheme.primary.copy(alpha = 0.10f)
+    }
+    val fg = when {
+        !enabled -> scheme.onSurfaceVariant.copy(alpha = 0.5f)
+        danger -> scheme.error
+        primary -> scheme.onPrimary
+        else -> scheme.primary
+    }
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .then(
+                if (!primary && !danger && enabled) {
+                    Modifier.border(1.dp, scheme.primary.copy(alpha = 0.26f), RoundedCornerShape(50))
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * 单行选择：左侧标题 + 下方分段选择器 + 可选说明。
+ *
+ * 标题在上一行、选择器在下一行 —— 三个选项的胶囊横排宽度不足以跟标题并排，
+ * 硬并排会把标题压成两行。
+ */
+@Composable
+private fun SettingChoiceRow(
+    title: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    footer: String? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
+        Spacer(Modifier.height(9.dp))
+        SegmentedPicker(options = options, selected = selected, onSelect = onSelect)
+        if (footer != null) {
+            Spacer(Modifier.height(7.dp))
+            Text(
+                footer,
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** MTU：标题 + 副标题，右侧数字输入框 + 应用。 */
+@Composable
+private fun MtuRow(vm: AppViewModel) {
+    var text by rememberSaveable { mutableStateOf(vm.mtu.toString()) }
+    SettingsRow(
+        title = "MTU",
+        subtitle = "默认 9000，弱网偶发卡顿时可试 1500",
+        trailing = {
+            NumberField(
+                value = text,
+                onChange = { text = it },
+                onApply = {
+                    text.toIntOrNull()?.let(vm::setMtu)
+                    text = vm.mtu.toString()
+                },
+                applyEnabled = text.toIntOrNull() != null && text.toIntOrNull() != vm.mtu,
+            )
+        },
+    )
+}
+
+/** 混合代理端口。 */
+@Composable
+private fun PortRow(vm: AppViewModel) {
     val scheme = MaterialTheme.colorScheme
     var text by rememberSaveable { mutableStateOf(vm.mixedPort.toString()) }
     // 校验失败的提示；成功后清空
     var err by rememberSaveable { mutableStateOf<String?>(null) }
 
-    Text("混合端口", style = MaterialTheme.typography.bodyMedium)
-    Spacer(Modifier.height(6.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = {
-                text = it.filter(Char::isDigit).take(5)
-                err = null
+    Column(Modifier.fillMaxWidth()) {
+        SettingsRow(
+            title = "混合端口",
+            trailing = {
+                NumberField(
+                    value = text,
+                    onChange = {
+                        text = it
+                        err = null
+                    },
+                    onApply = {
+                        val p = text.toIntOrNull()
+                        if (p == null || !vm.setMixedPort(p)) {
+                            err = "端口范围 1024–65535"
+                            text = vm.mixedPort.toString()
+                        } else {
+                            err = null
+                            text = vm.mixedPort.toString()
+                        }
+                    },
+                    applyEnabled = text.toIntOrNull() != null && text.toIntOrNull() != vm.mixedPort,
+                    isError = err != null,
+                )
             },
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            isError = err != null,
         )
-        Spacer(Modifier.width(10.dp))
-        Button(
-            onClick = {
-                val p = text.toIntOrNull()
-                if (p == null || !vm.setMixedPort(p)) {
-                    err = "端口范围 1024–65535"
-                    text = vm.mixedPort.toString()
-                } else {
-                    err = null
-                    text = vm.mixedPort.toString()
-                }
-            },
-            enabled = text.toIntOrNull() != null,
-        ) {
-            Text("应用")
-        }
+        Text(
+            err ?: "HTTP/SOCKS 混合代理端口，默认 7890。和 FlClash 等同时用时改成别的（如 7891）避免冲突",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (err != null) scheme.error else scheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+        )
     }
-    Spacer(Modifier.height(4.dp))
-    Text(
-        err ?: "HTTP/SOCKS 混合代理端口，默认 7890。和 FlClash 等同时用时改成别的（如 7891）避免冲突",
-        style = MaterialTheme.typography.labelSmall,
-        color = if (err != null) scheme.error else scheme.onSurfaceVariant,
-    )
 }
 
-/** 单个订阅：名称 + 用量 + 三个操作。 */
+/** 数字输入 + 应用按钮，尺寸贴着设置行（30dp 高，跟 SmallAction 同一套）。 */
+@Composable
+private fun NumberField(
+    value: String,
+    onChange: (String) -> Unit,
+    onApply: () -> Unit,
+    applyEnabled: Boolean,
+    isError: Boolean = false,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { onChange(it.filter(Char::isDigit).take(5)) },
+            modifier = Modifier.width(88.dp),
+            singleLine = true,
+            isError = isError,
+            textStyle = MaterialTheme.typography.bodyMedium,
+            shape = RoundedCornerShape(10.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = scheme.primary.copy(alpha = 0.7f),
+                unfocusedBorderColor = if (isError) scheme.error else scheme.outlineVariant,
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+            ),
+        )
+        Spacer(Modifier.width(8.dp))
+        SmallAction("应用", primary = true, enabled = applyEnabled, onClick = onApply)
+    }
+}
+
+/**
+ * 单个订阅：一行主信息 + 用量进度条。
+ *
+ * 主行右侧的操作按状态切换（未启用 → 「启用」；已启用且是网址订阅 → 「更新」），
+ * 这样同一行永远只有一个主按钮，不会像原来那样并排三个。
+ */
 @Composable
 private fun ProfileRow(
     profile: ProfileMeta,
@@ -682,38 +593,65 @@ private fun ProfileRow(
 ) {
     val scheme = MaterialTheme.colorScheme
 
-    Column(Modifier.fillMaxWidth()) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            // 使用中的那条左边带一根主色竖条：扫列表时不用读文字就能认出当前用的是哪个
+            Box(
+                Modifier
+                    .width(3.dp)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (active) scheme.primary else Color.Transparent),
+            )
+            Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     profile.name,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (active) scheme.primary else scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     if (active) "使用中" else formatBytes(profile.sizeBytes),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (active) scheme.primary else scheme.onSurfaceVariant,
                 )
             }
+
             if (!active) {
-                TextButton(onClick = onActivate) { Text("启用", color = scheme.primary) }
+                SmallAction("启用", primary = true, onClick = onActivate)
             } else if (profile.source == "url") {
-                TextButton(onClick = onRefresh, enabled = !busy) {
-                    Text("更新", color = scheme.onSurfaceVariant)
-                }
+                SmallAction(
+                    if (busy) "更新中" else "更新",
+                    primary = false,
+                    enabled = !busy,
+                    onClick = onRefresh,
+                )
             }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = "删除", tint = scheme.onSurfaceVariant)
-            }
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                Icons.Default.Delete,
+                contentDescription = "删除",
+                tint = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onDelete)
+                    .padding(7.dp)
+                    .size(18.dp),
+            )
         }
 
         if (profile.trafficTotal > 0L || profile.expireAt > 0L) {
-            Spacer(Modifier.height(8.dp))
-            UsageBlock(profile)
+            Spacer(Modifier.height(10.dp))
+            // 进度条跟名字左对齐（跳过那根 3dp 竖条 + 11dp 间距）
+            Box(Modifier.padding(start = 14.dp)) { UsageBlock(profile) }
         }
     }
 }
@@ -756,8 +694,8 @@ private fun UsageBlock(profile: ProfileMeta) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(3.dp))
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
                     .background(scheme.surfaceVariant),
             ) {
                 Box(
@@ -780,20 +718,90 @@ private fun UsageBlock(profile: ProfileMeta) {
     }
 }
 
-/** 分流状态一句话说清，不暴露 include/exclude 这种内部词。 */
-private fun splitSummary(mode: String, packages: String): String {
-    val count = packages.split(',').count { it.isNotBlank() }
-    return when (mode) {
-        "include" -> if (count > 0) "只代理 $count 个应用" else "只代理选中的应用（未选）"
-        "exclude" -> if (count > 0) "排除 $count 个应用" else "排除选中的应用（未选）"
-        else -> "全部应用走代理"
+/**
+ * 应用版本 + 更新。
+ *
+ * 状态优先级有讲究：错误优先于「发现新版本」—— 下载失败时 updateVersion 还在
+ * （供重试），不先判错误就会显示成一切正常。
+ */
+@Composable
+private fun AppVersionRow(vm: AppViewModel, state: UiState) {
+    val scheme = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
+    // 先取成局部变量：后面在 lambda 里要用，属性直接做智能转换不如局部变量稳
+    val progress = state.updateProgress
+    val apkPath = state.updateApkPath
+    val newVersion = state.updateVersion
+    val updErr = state.updateError
+
+    val status = when {
+        progress != null -> "正在下载 ${(progress * 100).toInt()}%"
+        apkPath != null -> "下载完成，点右侧安装"
+        updErr != null -> updErr
+        newVersion != null -> "发现新版本 $newVersion"
+        else -> "已是最新 · ${vm.appVersion}"
+    }
+    val statusColor = when {
+        updErr != null -> scheme.error
+        newVersion != null -> scheme.primary
+        else -> scheme.onSurfaceVariant
+    }
+
+    SettingsRow(
+        title = "应用版本",
+        subtitle = status,
+        trailing = {
+            when {
+                progress != null -> {
+                    // 下载中：百分比 + 取消。之前只有一个光秃秃的百分比，
+                    // 下到一半想放弃没有出口，只能等它失败或下完。
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${(progress * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.primary,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        SmallAction("取消", primary = false, onClick = vm::cancelUpdate)
+                    }
+                }
+
+                apkPath != null -> SmallAction("安装", primary = true, onClick = {
+                    // 先要「安装未知来源应用」授权，没有就跳去授权页
+                    if (!UpdateChecker.canInstall(ctx)) {
+                        runCatching { ctx.startActivity(UpdateChecker.installPermissionIntent(ctx)) }
+                            .onFailure { vm.showError("无法打开安装权限设置") }
+                    } else {
+                        runCatching {
+                            ctx.startActivity(
+                                UpdateChecker.installIntent(ctx, java.io.File(apkPath)),
+                            )
+                        }.onFailure { vm.showError("无法拉起安装器：${it.message}") }
+                    }
+                })
+
+                newVersion != null -> SmallAction(
+                    if (updErr != null) "重试" else "下载",
+                    primary = true,
+                    onClick = vm::downloadUpdate,
+                )
+
+                else -> SmallAction(
+                    "检查更新",
+                    primary = false,
+                    enabled = !state.busy,
+                    onClick = vm::checkUpdate,
+                )
+            }
+        },
+    )
+
+    // 有新版本时可以忽略掉，不必强留
+    if (newVersion != null && apkPath == null && progress == null) {
+        Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+            SmallAction("暂不更新", primary = false, onClick = vm::dismissUpdate)
+        }
     }
 }
 
-@Composable
-private fun chipColors() = FilterChipDefaults.filterChipColors(
-    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-)
