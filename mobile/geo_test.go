@@ -129,7 +129,7 @@ func TestBuildConfigStripsGeoRules(t *testing.T) {
 		"  - GEOIP,CN,DIRECT\n" +
 		"  - MATCH,A\n")
 
-	out, err := buildConfig(raw, 0, "", 0, "", SplitOff, "", "127.0.0.1:19090")
+	out, err := buildConfig(raw, 0, "", 0, "", SplitOff, "", "127.0.0.1:19090", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
@@ -144,6 +144,32 @@ func TestBuildConfigStripsGeoRules(t *testing.T) {
 		if s, _ := r.(string); s == "GEOIP,CN,DIRECT" {
 			t.Error("buildConfig 后 GEOIP 规则仍存在，会导致内核启动卡住")
 		}
+	}
+}
+
+// 订阅带 geodata-mode: true 时必须被强制关掉：App 只下载 geoip.metadb，
+// 不关的话内核找 GeoIP.dat、stripGeoRules 按 GeoIP.dat 判缺失，
+// GEOIP 规则会被永久剥离，国内流量全走代理。
+func TestBuildConfigForcesGeodataModeFalse(t *testing.T) {
+	raw := []byte("" +
+		"geodata-mode: true\n" +
+		"proxies:\n" +
+		"  - name: A\n    type: ss\n    server: 1.1.1.1\n    port: 443\n" +
+		"    cipher: aes-128-gcm\n    password: p\n" +
+		"rules:\n" +
+		"  - GEOIP,CN,DIRECT\n" +
+		"  - MATCH,A\n")
+
+	out, err := buildConfig(raw, 0, "", 0, "", SplitOff, "", "127.0.0.1:19090", "")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("输出不是合法 YAML: %v", err)
+	}
+	if doc["geodata-mode"] != false {
+		t.Errorf("geodata-mode 应被强制为 false，实际 %v", doc["geodata-mode"])
 	}
 }
 

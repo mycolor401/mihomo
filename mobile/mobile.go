@@ -406,7 +406,19 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 	ensureGroups(doc)
 	sanitizeGroups(doc)
 
-	// 剥离依赖 geo 数据文件的规则，避免内核启动时同步下载阻塞
+	// geo 数据统一走 metadb：App 侧 GeoDataManager 只下载 geoip.metadb +
+	// GeoSite.dat，不下载 GeoIP.dat。订阅若带 geodata-mode: true，内核会去找
+	// GeoIP.dat，stripGeoRules 也会按 GeoIP.dat 判断缺失 —— 文件永远不存在，
+	// GEOIP 规则被永久剥离，国内流量全走 MATCH 进代理（银行/政务类直接没网）。
+	// 强制关掉 geodata-mode，让判断与下载的文件对齐。
+	if g, ok := doc["geodata-mode"].(bool); ok && g {
+		log.Warnln("[APP] geodata-mode 强制改为 false（统一用 geoip.metadb，App 不下载 GeoIP.dat）")
+	}
+	doc["geodata-mode"] = false
+
+	// 剥离依赖 geo 数据文件的规则，避免内核启动时同步下载阻塞。
+	// 注意剥离只是本次装载的临时措施，不写回订阅原文；geo 数据下载完成后
+	// App 侧会重载配置，规则自动恢复，不存在「永久剥离」。
 	stripGeoRules(doc)
 	injectRejectRules(doc)
 
@@ -536,16 +548,9 @@ func stripGeoRules(doc map[string]any) {
 		return
 	}
 
-	// geodata-mode 为 true 用 GeoIP.dat，否则用 Country.mmdb
-	geoMode := false
-	if g, ok := doc["geodata-mode"].(bool); ok {
-		geoMode = g
-	}
-
+	// buildConfig 已强制 geodata-mode=false，这里只按 metadb 判断，
+	// 与 GeoDataManager 下载的文件（geoip.metadb）保持一致。
 	haveGeoIP := fileExists(C.Path.MMDB())
-	if geoMode {
-		haveGeoIP = fileExists(C.Path.GeoIP())
-	}
 	haveGeoSite := fileExists(C.Path.GeoSite())
 
 	if haveGeoIP && haveGeoSite {

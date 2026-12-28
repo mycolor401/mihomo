@@ -700,7 +700,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun ensureGeoData() = withContext(Dispatchers.IO) {
         val home = File(MihomoVpnService.homeDirOf(getApplication()))
-        val downloaded = runCatching { GeoDataManager.ensure(home) }.getOrDefault(false)
+        // 传 mixed-port 让 geo 下载优先走内核代理（直连 GitHub 国内大概率失败）；
+        // 内核还没起来时第一轮会快速失败，GeoDataManager 内部退避重试等它起来
+        val downloaded = runCatching { GeoDataManager.ensure(home, prefs.mixedPort) }.getOrDefault(false)
         if (!downloaded) return@withContext
 
         // 两种状态都要重载：
