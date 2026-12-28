@@ -912,8 +912,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 每次新尝试都清掉上一次的失败原因，否则旧错误会永远挂在界面上
         MihomoVpnService.clearError()
         // 用户手动重新连 = 新会话：退避层级也归零，别让上次连败的 30 分钟冷却拖累这次
-        autoRebuildLevel = 0
-        lastAutoRebuildAt = 0L
+        MihomoVpnService.resetAutoRebuildBackoff()
         _state.update { it.copy(connecting = true, lastError = null, coreError = null) }
         connectWatchdog?.cancel()
         connectWatchdog = viewModelScope.launch {

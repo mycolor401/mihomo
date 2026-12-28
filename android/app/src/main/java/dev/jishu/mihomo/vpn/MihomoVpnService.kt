@@ -72,15 +72,6 @@ class MihomoVpnService : VpnService() {
     /** 健康检查连续失败次数，任一次成功立即清零。 */
     private var healthFailures = 0
 
-    /** 上一次「健康检查触发自动重建」的时刻，用来冷却，避免节点挂了时反复重建 */
-    private var lastAutoRebuildAt = 0L
-
-    /**
-     * 连续自动重建的退避层级：3→6→12→30 分钟（见 data/Backoff.kt）。
-     * 节点自己挂了时重建救不回来，退避避免整夜反复重建；
-     * 任意一次探测成功归零。
-     */
-    private var autoRebuildLevel = 0
 
     /**
      * 用户主动断开中。挡住换网回调 / 健康检查触发的重建。
@@ -749,6 +740,25 @@ class MihomoVpnService : VpnService() {
         /** 清掉上一次的启动错误，供重试使用。 */
         fun clearError() {
             lastError = null
+        }
+
+        /** 上一次「健康检查触发自动重建」的时刻，用来冷却，避免节点挂了时反复重建 */
+        @Volatile
+        private var lastAutoRebuildAt = 0L
+
+        /**
+         * 连续自动重建的退避层级：3→6→12→30 分钟（见 data/Backoff.kt）。
+         * 节点自己挂了时重建救不回来，退避避免整夜反复重建；
+         * 任意一次探测成功归零。放 companion 是为了用户手动重连时
+         * ViewModel 能归零（新会话别被上次连败的冷却拖累）。
+         */
+        @Volatile
+        private var autoRebuildLevel = 0
+
+        /** 用户手动重新连接 = 新会话：退避层级与冷却时刻一并归零。 */
+        fun resetAutoRebuildBackoff() {
+            autoRebuildLevel = 0
+            lastAutoRebuildAt = 0L
         }
 
         /** 当前控制端口，UI 用它构造 ClashApi。 */
