@@ -75,6 +75,13 @@ type Ports struct {
 }
 
 func GetTunConf() LC.Tun {
+	// 必须持 tunMux：tunLister/LastTunConf 由 ReCreateTun/Cleanup
+	// 在 tunMux 下写，这里裸读与之构成 data race，还可能读到
+	// 「已 Close 但指针未置 nil」的中间态。调用方（executor.GetGeneral）
+	// 不持 tunMux，tunLister.Config() 只是返回 options 副本、不回调
+	// listener，持锁调用不会死锁。与 TunListening 的锁用法一致。
+	tunMux.Lock()
+	defer tunMux.Unlock()
 	if tunLister == nil {
 		return LastTunConf
 	}

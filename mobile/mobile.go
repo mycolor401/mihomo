@@ -213,12 +213,21 @@ func SetLogLevel(level int32) {
 }
 
 // TestConfig 只做配置解析校验，不启动任何监听。
+//
+// 校验前必须先做与 Load 相同的 geo 降级：直接 ParseWithBytes 原始
+// 订阅的话，GEOIP/GEOSITE/IP-ASN 规则构造时会同步下载 geo 数据
+// （90 秒超时），导入校验反而把界面卡死；而且 Load 时这些规则本来
+// 就会被剥掉，校验口径不一致还会把能用的配置判成坏的。
 func TestConfig(configPath string) error {
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		return err
 	}
-	_, err = executor.ParseWithBytes(raw)
+	degraded, err := degradeGeoConfig(raw)
+	if err != nil {
+		return err
+	}
+	_, err = executor.ParseWithBytes(degraded)
 	return err
 }
 
@@ -313,7 +322,9 @@ func splitPackages(packages string) []string {
 
 // buildConfig 把 App 侧的原始配置与运行时参数合成最终配置。
 //
-// 纯函数，不碰文件系统、不启动任何东西 —— 单测直接打这里。
+// 除 geo 数据可用性检查（读 home 下的数据文件，见 geo.go）外不碰
+// 文件系统、不启动任何东西 —— 单测直接打这里，geo 相关用例需先
+// SetHomeDir 到临时目录保证 hermetic。
 func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string, controller string, mode string) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
@@ -416,6 +427,17 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 	}
 	doc["geodata-mode"] = false
 
+	// geox-url 删除、geo-auto-update 强制关：geo 数据由 App 侧
+	// GeoDataManager 统一下载更新，内核不该自己下。订阅自带的
+	// geox-url 可能指向慢/不可信的镜像，geo-auto-update 打开后内核
+	// 会按它定时同步下载（还可能在启动路径上阻塞）。删掉 geox-url
+	// 即回退内核默认地址（万一真触发下载也不用订阅的镜像）。
+	if _, exists := doc["geox-url"]; exists {
+		log.Warnln("[APP] 移除订阅的 geox-url（geo 数据由 App 统一下载，内核用默认地址）")
+		delete(doc, "geox-url")
+	}
+	doc["geo-auto-update"] = false
+
 	// 剥离依赖 geo 数据文件的规则，避免内核启动时同步下载阻塞。
 	// 注意剥离只是本次装载的临时措施，不写回订阅原文；geo 数据下载完成后
 	// App 侧会重载配置，规则自动恢复，不存在「永久剥离」。
@@ -425,15 +447,6 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 	return yaml.Marshal(doc)
 }
 
-// stripGeoRules 移除依赖 geo 数据文件的规则。
-//
-// 为什么必须做：GEOIP / GEOSITE 规则需要 GeoIP.dat / GeoSite.dat / Country.mmdb。
-// 这些文件首次运行时不存在，mihomo 会在 ApplyConfig 里**同步下载**（单次超时 90 秒），
-// 网络不好就直接把内核启动卡死 —— 表现为界面一直「内核启动中」，最后超时报错。
-//
-// 我们的 APK 不打包这些数据（geoip 16MB + geosite 4MB + mmdb 8MB），
-// 所以缺文件时就把这类规则跳过，保留其余规则不动；如果全被剥光了，
-// 补一条 MATCH 指向默认分组，保证流量仍然能走代理。
 // sanitizeDNS 保证 DNS 配置可用，避免被污染或解析失败。
 //
 // 机场订阅常见写法：
@@ -542,49 +555,6 @@ func filterDomestic(list []string) []string {
 	return out
 }
 
-func stripGeoRules(doc map[string]any) {
-	rules, ok := doc["rules"].([]any)
-	if !ok || len(rules) == 0 {
-		return
-	}
-
-	// buildConfig 已强制 geodata-mode=false，这里只按 metadb 判断，
-	// 与 GeoDataManager 下载的文件（geoip.metadb）保持一致。
-	haveGeoIP := fileExists(C.Path.MMDB())
-	haveGeoSite := fileExists(C.Path.GeoSite())
-
-	if haveGeoIP && haveGeoSite {
-		return // 数据都在，不改动用户的规则
-	}
-
-	kept := make([]any, 0, len(rules))
-	for _, r := range rules {
-		s, ok := r.(string)
-		if !ok {
-			kept = append(kept, r)
-			continue
-		}
-		upper := strings.ToUpper(strings.TrimSpace(s))
-		if !haveGeoIP && strings.HasPrefix(upper, "GEOIP,") {
-			log.Warnln("[APP] 跳过 GEOIP 规则（缺 geo 数据文件）: %s", s)
-			continue
-		}
-		if !haveGeoSite && strings.HasPrefix(upper, "GEOSITE,") {
-			log.Warnln("[APP] 跳过 GEOSITE 规则（缺 GeoSite.dat）: %s", s)
-			continue
-		}
-		kept = append(kept, r)
-	}
-
-	// 全被剥光了就补 MATCH 兜底，否则流量不会走代理
-	if len(kept) == 0 {
-		if target := defaultGroupName(doc); target != "" {
-			kept = append(kept, "MATCH,"+target)
-		}
-	}
-	doc["rules"] = kept
-}
-
 // defaultGroupName 取一个可用的分组名：优先「节点选择」，否则第一个分组。
 func defaultGroupName(doc map[string]any) string {
 	groups, ok := doc["proxy-groups"].([]any)
@@ -599,14 +569,6 @@ func defaultGroupName(doc map[string]any) string {
 		}
 	}
 	return firstGroupName(groups)
-}
-
-func fileExists(path string) bool {
-	if path == "" {
-		return false
-	}
-	st, err := os.Stat(path)
-	return err == nil && !st.IsDir() && st.Size() > 0
 }
 
 // ensureGroups 在缺少 proxy-groups 时补一组默认分组。

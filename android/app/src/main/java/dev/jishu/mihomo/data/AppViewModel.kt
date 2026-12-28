@@ -30,6 +30,8 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 唯一的状态持有者：轮询核心 API、订阅核心日志流、执行用户动作。
@@ -112,6 +114,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 「连接中」超时守护：卡住就自动回落到未连接并报错。 */
     private var connectWatchdog: Job? = null
+
+    /**
+     * geo 下载完成时隧道正在建立，先记一笔待重载，隧道起来后由轮询消费。
+     * 之前这种情况直接放弃，GEOIP/GEOSITE 规则要等下次装载才生效，
+     * 而用户刚连上、短时间内不会再装载，等于这轮下载白下。
+     * 用 AtomicBoolean 是因为置位在 IO 线程、消费在轮询线程，
+     * 且消费必须「抢到才算」——轮询和手动刷新可能并发进来。
+     */
+    private val geoReloadPending = AtomicBoolean(false)
+
+    /** 上一轮轮询看到的隧道状态，用来捕捉「刚连上」这个边沿。 */
+    private val lastVpnUp = AtomicBoolean(false)
+
+    /**
+     * restart() 的代号。restart 是「发 stop → 等 900ms → 发 start」，
+     * 等待期间用户若点了断开，那个延迟的 start 必须作废，
+     * 否则就是「点了断开它自己又连回来」。每次 restart 领一个新代号，
+     * 用户断开/取消/手动连接时把代号推进，旧代号的 start 到点自弃。
+     */
+    private val restartGeneration = AtomicInteger(0)
 
 
     init {
@@ -199,9 +221,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 内核控制接口是否真的在响应。 */
     private fun coreApiAlive(): Boolean = api().call("/configs").obj() != null
 
-    private suspend fun reloadWithoutTun() = withContext(Dispatchers.IO) {
+    /**
+     * @return true = 确实尝试了重载（成败都算，避免调用方无限重试）；
+     *         false = 因隧道已连/正在建而跳过，调用方据此决定是否记待办。
+     */
+    private suspend fun reloadWithoutTun(): Boolean = withContext(Dispatchers.IO) {
         // 同上：建网过程中绝不写入无 TUN 配置
-        if (MihomoVpnService.active || MihomoVpnService.starting) return@withContext
+        if (MihomoVpnService.active || MihomoVpnService.starting) return@withContext false
         try {
             // 先停掉：否则旧实例还占着上一个端口，重载会叠加监听
             runCatching { Core.stop() }
@@ -222,6 +248,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val reason = t.message ?: t.javaClass.simpleName
             _state.update { it.copy(coreError = "内核重载失败：$reason") }
         }
+        true
     }
 
     /** 挑端口并落库，保证 UI 和内核用同一个。 */
@@ -249,6 +276,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun refresh(forceProxies: Boolean = false) = withContext(Dispatchers.IO) {
         val vpnUp = MihomoVpnService.active
+        // 隧道状态的边沿与 geo 待重载都在这里处理：active 是 companion 里的
+        // 普通变量、没有 Flow 可观察，2 秒一轮的轮询就是现成的观察点
+        onTunnelStateObserved(vpnUp)
         val err = MihomoVpnService.lastError
         val client = api()
 
@@ -633,24 +663,85 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun ensureGeoData() = withContext(Dispatchers.IO) {
         val home = File(MihomoVpnService.homeDirOf(getApplication()))
-        // 传 mixed-port 让 geo 下载优先走内核代理（直连 GitHub 国内大概率失败）；
-        // 内核还没起来时第一轮会快速失败，GeoDataManager 内部退避重试等它起来
-        val downloaded = runCatching { GeoDataManager.ensure(home, prefs.mixedPort) }.getOrDefault(false)
+        // 传 lambda 让 geo 下载每轮重读 mixed-port 并优先走内核代理
+        // （直连 GitHub 国内大概率失败）；内核还没起来时第一轮会快速失败，
+        // GeoDataManager 内部退避重试等它起来。ensure 自带单飞，
+        // 启动时和连接成功后重复触发也只会真跑一份
+        val downloaded = runCatching { GeoDataManager.ensure(home) { prefs.mixedPort } }
+            .getOrDefault(false)
         if (!downloaded) return@withContext
 
-        // 两种状态都要重载：
+        // 三种状态分别处理：
         //  - 已连 VPN：重启隧道，让新下载的 geo 数据生效
+        //  - 正在建隧道：别插手（建网期间写配置会把隧道覆盖掉），
+        //    记一笔待重载，隧道起来后由轮询消费
         //  - 未连 VPN：内核也已经装载过一份被剥掉 GEOIP/GEOSITE 的配置（看节点/测速用的），
         //    不重载的话要等到下次连上才会用上完整规则
-        if (MihomoVpnService.active) {
-            Log.i(TAG, "geo 数据已更新，重启隧道让 GEOIP/GEOSITE 规则生效")
-            runCatching { restart() }
-        } else if (MihomoVpnService.starting) {
-            // 正在建隧道，别插手 —— 建网期间写配置会把隧道覆盖掉
-            Log.i(TAG, "geo 数据已更新，但隧道正在建立，交给下次装载生效")
-        } else {
-            Log.i(TAG, "geo 数据已更新，重载无 TUN 配置让规则生效")
-            runCatching { reloadWithoutTun() }
+        when {
+            MihomoVpnService.active -> {
+                Log.i(TAG, "geo 数据已更新，重启隧道让 GEOIP/GEOSITE 规则生效")
+                runCatching { restart() }
+            }
+            MihomoVpnService.starting -> {
+                geoReloadPending.set(true)
+                Log.i(TAG, "geo 数据已更新，但隧道正在建立，记待重载、起来后消费")
+            }
+            else -> {
+                Log.i(TAG, "geo 数据已更新，重载无 TUN 配置让规则生效")
+                // 重载被跳过说明状态刚变了（用户正好在连）：转记待重载，
+                // 别让这轮下载的生效机会就这么丢掉
+                if (!reloadWithoutTun()) geoReloadPending.set(true)
+            }
+        }
+    }
+
+    /**
+     * 轮询每轮调用：捕捉隧道状态边沿，并消费 geo 待重载。
+     *
+     * 连接成功（active 由 false 变 true）后补触发一次 geo ensure：
+     * 启动时那次可能因为代理还没通、直连又失败而没下下来，
+     * 连上之后走代理成功率最高。文件已新鲜时 ensure 立刻返回，
+     * 正在下载时单飞合并，都不会重复下载。
+     */
+    private suspend fun onTunnelStateObserved(vpnUp: Boolean) {
+        val wasUp = lastVpnUp.getAndSet(vpnUp)
+        if (vpnUp && !wasUp) {
+            viewModelScope.launch { ensureGeoData() }
+        }
+        consumeGeoReloadPending(vpnUp)
+    }
+
+    /**
+     * 消费 geo 待重载。每轮轮询都查而不是只在边沿查：
+     * 待重载可能在隧道已起来、边沿已被轮询看过之后才被置位
+     * （下载完成与建网完成几乎同时），只看边沿会漏。
+     */
+    private suspend fun consumeGeoReloadPending(vpnUp: Boolean) {
+        if (!geoReloadPending.get()) return
+        when {
+            vpnUp -> {
+                // 抢到才重载，防轮询与手动刷新并发时重启两次
+                if (!geoReloadPending.compareAndSet(true, false)) return
+                // 重载前复查仍 active：用户刚点断开时绝不能 restart 把隧道拉回来。
+                // 复查与 restart 之间用户再点断开的竞态由 restart 的代号守卫兜住
+                if (!MihomoVpnService.active) {
+                    geoReloadPending.set(true)
+                    return
+                }
+                Log.i(TAG, "隧道已起来，消费 geo 待重载：重启隧道让规则生效")
+                runCatching { restart() }
+            }
+            MihomoVpnService.starting -> {
+                // 还在建，等它起来或失败，下一轮轮询再消费
+            }
+            else -> {
+                // 建网失败 / 用户取消 / 已断开：隧道没起来，
+                // 改为重载无 TUN 配置，geo 规则在看节点/测速时也能生效
+                if (!geoReloadPending.compareAndSet(true, false)) return
+                Log.i(TAG, "隧道未起来，消费 geo 待重载：重载无 TUN 配置")
+                // 又被跳过（状态又变了）就把待办放回去，下一轮再处理
+                if (!reloadWithoutTun()) geoReloadPending.set(true)
+            }
         }
     }
 
@@ -766,9 +857,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun restart() {
         val ctx = getApplication<Application>()
+        // 领新代号：之前的 restart 若还在等 900ms，它的 start 自动作废，
+        // 只有最后一次 restart 能真正把隧道拉起来
+        val generation = restartGeneration.incrementAndGet()
         MihomoVpnService.stop(ctx)
         viewModelScope.launch {
             delay(900)
+            // 等待期间用户点了断开/取消/手动连接，代号已被推进：
+            // 这个延迟的 start 必须丢弃，否则「点了断开它自己又连回来」
+            if (generation != restartGeneration.get()) {
+                Log.i(TAG, "restart 已被更新的操作取代，丢弃延迟启动")
+                return@launch
+            }
             MihomoVpnService.start(ctx, keepSession = true)
         }
     }
@@ -909,6 +1009,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun beginConnecting() {
+        // 用户手动连接取代任何还在等待的 restart 延迟启动
+        restartGeneration.incrementAndGet()
         // 每次新尝试都清掉上一次的失败原因，否则旧错误会永远挂在界面上
         MihomoVpnService.clearError()
         // 用户手动重新连 = 新会话：退避层级也归零，别让上次连败的 30 分钟冷却拖累这次
@@ -931,6 +1033,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun beginDisconnecting() {
+        // 用户主动断开：作废 restart 还在等待的延迟启动，
+        // 否则 900ms 后隧道会被它自己拉回来
+        restartGeneration.incrementAndGet()
         _state.update { it.copy(connecting = true) }
         connectWatchdog?.cancel()
         connectWatchdog = viewModelScope.launch {
@@ -942,6 +1047,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun cancelConnecting() {
+        // 取消连接同样作废 restart 的延迟启动，理由同 beginDisconnecting
+        restartGeneration.incrementAndGet()
         connectWatchdog?.cancel()
         MihomoVpnService.cancel(getApplication())
         _state.update { it.copy(connecting = false, lastError = null) }

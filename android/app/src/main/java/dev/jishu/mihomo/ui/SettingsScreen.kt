@@ -1,7 +1,11 @@
 package dev.jishu.mihomo.ui
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.util.Log
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +37,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.jishu.mihomo.data.AppViewModel
 import dev.jishu.mihomo.data.ProfileMeta
 import dev.jishu.mihomo.data.UiState
@@ -56,6 +64,8 @@ import dev.jishu.mihomo.data.splitSummary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private const val SETTINGS_TAG = "SettingsScreen"
 
 /**
  * 配置页。
@@ -90,6 +100,26 @@ fun SettingsScreen(
     // 删除订阅不可撤销，订阅链接用户多半没备份，误删就得回去找机场要，所以先弹确认
     var pendingDelete by remember { mutableStateOf<ProfileMeta?>(null) }
     val ctx = LocalContext.current
+
+    // 系统侧状态（断网保护 / 电池优化豁免）只能在系统设置里改，
+    // 改完返回本页时必须重读。之前是在 LazyColumn item 里直接读的：
+    // item 不重组就不刷新，用户在系统设置里放行了、回来还显示「未放行」，
+    // 以为没生效又去改一遍。改成状态持有 + ON_RESUME 重读。
+    var alwaysOn by remember { mutableStateOf(vm.isAlwaysOnVpn()) }
+    var blockNoVpn by remember { mutableStateOf(vm.isBlockNoVpn()) }
+    var batteryExempt by remember { mutableStateOf(vm.isIgnoringBatteryOptimizations()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                alwaysOn = vm.isAlwaysOnVpn()
+                blockNoVpn = vm.isBlockNoVpn()
+                batteryExempt = vm.isIgnoringBatteryOptimizations()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -170,9 +200,8 @@ fun SettingsScreen(
 
         /* ---------------- 连接与启动 ---------------- */
         item(key = "group_sys") {
-            val alwaysOn = vm.isAlwaysOnVpn()
-            val blockNoVpn = vm.isBlockNoVpn()
-            val batteryExempt = vm.isIgnoringBatteryOptimizations()
+            // alwaysOn / blockNoVpn / batteryExempt 是页面级状态，
+            // ON_RESUME 时重读（见 SettingsScreen 开头），这里直接用
             val statusText = when {
                 alwaysOn && blockNoVpn -> "已开启"
                 alwaysOn -> "部分开启"
@@ -206,19 +235,14 @@ fun SettingsScreen(
                     showChevron = true,
                     // 这是系统级能力，应用没法自己开，只能把用户送到设置页
                     onClick = {
-                        runCatching {
-                            ctx.startActivity(
-                                Intent("android.settings.VPN_SETTINGS")
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }.onFailure {
-                            runCatching {
-                                ctx.startActivity(
-                                    Intent(android.provider.Settings.ACTION_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                            }
-                        }
+                        startFirstAvailable(
+                            ctx,
+                            listOf(
+                                Intent("android.settings.VPN_SETTINGS"),
+                                Intent(android.provider.Settings.ACTION_SETTINGS),
+                            ),
+                            "无法打开系统设置，请手动到系统设置里找 VPN 设置",
+                        )
                     },
                 )
                 SettingsDivider()
@@ -233,19 +257,26 @@ fun SettingsScreen(
                     // 那个要额外权限且 Play 政策敏感，侧载虽无碍，列表页更稳妥、
                     // 国产 ROM 上也更不容易被阉割掉。
                     onClick = {
-                        runCatching {
-                            ctx.startActivity(
-                                Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }.onFailure {
-                            runCatching {
-                                ctx.startActivity(
-                                    Intent(android.provider.Settings.ACTION_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                            }
-                        }
+                        // 兜底链：电池优化列表 → 本应用详情页（多数 ROM 在
+                        // 详情页里也有电池/耗电管理入口）→ 系统设置首页。
+                        // 之前只有两级且失败静默，国产 ROM 阉割列表页时
+                        // 点了毫无反应，用户根本不知道要去哪改
+                        startFirstAvailable(
+                            ctx,
+                            listOf(
+                                Intent(
+                                    android.provider.Settings
+                                        .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                                ),
+                                Intent(
+                                    android.provider.Settings
+                                        .ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:${ctx.packageName}"),
+                                ),
+                                Intent(android.provider.Settings.ACTION_SETTINGS),
+                            ),
+                            "无法打开系统设置，请手动到系统设置里把穿云设为「不优化」",
+                        )
                     },
                 )
             }
@@ -836,3 +867,22 @@ private fun AppVersionRow(vm: AppViewModel, state: UiState) {
     }
 }
 
+/**
+ * 依次尝试打开设置页，第一个成功的为准；全失败就 Toast 告诉用户手动去。
+ *
+ * 国产 ROM 经常阉割/改名系统设置页，单个 Intent 点了没反应是常事。
+ * 之前失败是静默的，用户只会觉得「这行点了没用」。
+ * 统一在这里加 FLAG_ACTIVITY_NEW_TASK：调用方传的 ctx 可能是
+ * 非 Activity 的 Context，不加会直接抛异常。
+ */
+private fun startFirstAvailable(ctx: Context, intents: List<Intent>, failMessage: String) {
+    for (intent in intents) {
+        try {
+            ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        } catch (t: Throwable) {
+            Log.w(SETTINGS_TAG, "打开设置页失败：${intent.action}", t)
+        }
+    }
+    Toast.makeText(ctx, failMessage, Toast.LENGTH_LONG).show()
+}

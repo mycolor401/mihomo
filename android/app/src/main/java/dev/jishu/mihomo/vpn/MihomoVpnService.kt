@@ -72,6 +72,22 @@ class MihomoVpnService : VpnService() {
     /** 健康检查连续失败次数，任一次成功立即清零。 */
     private var healthFailures = 0
 
+    /**
+     * 健康检查的 OkHttp 基础客户端，进程内复用一份。
+     *
+     * 之前每次探测都 new 一个 OkHttpClient：每个都带自己的连接池和
+     * 线程池，30 秒一个地建、又不关，纯属浪费。探测时用 newBuilder()
+     * 挂上当前代理端口，连接池/调度器与基础客户端共享。
+     * callTimeout 给整次探测封顶：connect/read 各 4 秒挡不住
+     * 重定向、慢速响应这类把总时长拖过健康检查间隔的情况。
+     */
+    private val healthHttp = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+
 
     /**
      * 用户主动断开中。挡住换网回调 / 健康检查触发的重建。
@@ -414,6 +430,11 @@ class MihomoVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        // 先置 shuttingDown 再清状态：服务都要没了，换网回调 / 健康检查
+        // 不该再触发任何重建；starting 不清的话 ViewModel 会以为隧道
+        // 还在建立，preloadCore / reloadWithoutTun 被永久挡在门外
+        shuttingDown = true
+        starting = false
         active = false
         stopHealthWatch()
         stopNetworkWatch()
@@ -583,24 +604,35 @@ class MihomoVpnService : VpnService() {
             return@withContext
         }
         val ok = runCatching { probeProxy() }.getOrDefault(false)
+        // 探测是阻塞的，期间用户可能已断开、或隧道正在重建。
+        // 状态变了就丢弃这次结果：不写失败计数、不消耗退避层级，
+        // 否则一次「断开途中探到的失败」会把下次真故障的冷却提前吃掉
+        if (shuttingDown || !active || starting) return@withContext
         if (ok) {
             healthFailures = 0
-            // 通了就把退避层级归零：下次再出问题重新从 3 分钟起
+            // 通了就把退避层级和冷却时刻一并归零：下次再出问题重新从 3 分钟起。
+            // 只清层级不清时刻的话，上次重建的时刻还在，冷却判断仍可能误伤
             autoRebuildLevel = 0
+            lastAutoRebuildAt = 0L
             return@withContext
         }
-        healthFailures++
+        // 封顶到阈值：冷却期间还会继续探、继续失败，计数涨过阈值没意义，
+        // 日志里出现「失败 7/2」也只会让人困惑
+        healthFailures = (healthFailures + 1).coerceAtMost(HEALTH_FAIL_THRESHOLD)
         Log.w(TAG, "代理链路健康检查失败 $healthFailures/$HEALTH_FAIL_THRESHOLD")
         if (healthFailures < HEALTH_FAIL_THRESHOLD) return@withContext
-        healthFailures = 0
         // 冷却退避：节点自己挂了（而不是本地网络变了）时，重建也没用。
         // 3→6→12→30 分钟，避免整夜反复重建白耗电、通知栏反复闪「重连中」。
         val now = System.currentTimeMillis()
         val cooldown = autoRebuildDelayMs(autoRebuildLevel)
         if (now - lastAutoRebuildAt < cooldown) {
+            // 冷却跳过时不清 healthFailures：清了的话冷却到期后还要再探满
+            // 阈值次数才重建，白白多断几十秒。留着计数，冷却一过、
+            // 下一次探测再失败就立刻重建
             Log.i(TAG, "健康检查失败，但刚重建过（冷却 ${cooldown / 60_000} 分钟），跳过本次")
             return@withContext
         }
+        healthFailures = 0
         lastAutoRebuildAt = now
         autoRebuildLevel++
         Log.i(
@@ -617,14 +649,12 @@ class MihomoVpnService : VpnService() {
      */
     private fun probeProxy(): Boolean {
         val port = Prefs(this).mixedPort
-        if (port <= 0) return false
+        // 端口非法（prefs 损坏等）直接判失败，别拿它去构造代理连错地方
+        if (port !in 1024..65535) return false
         val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
-        val client = OkHttpClient.Builder()
-            .proxy(proxy)
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(false)
-            .build()
+        // newBuilder 共享基础客户端的连接池/线程池，只换代理；
+        // 超时（含 callTimeout 总上限）都在 healthHttp 上统一配
+        val client = healthHttp.newBuilder().proxy(proxy).build()
         return client.newCall(Request.Builder().url(HEALTH_TEST_URL).head().build()).execute().use { resp ->
             resp.isSuccessful
         }
