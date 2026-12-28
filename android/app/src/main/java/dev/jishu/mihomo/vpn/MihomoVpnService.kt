@@ -20,6 +20,7 @@ import dev.jishu.mihomo.core.Core
 import dev.jishu.mihomo.core.PortPicker
 import dev.jishu.mihomo.data.ConfigStore
 import dev.jishu.mihomo.data.Prefs
+import dev.jishu.mihomo.data.autoRebuildDelayMs
 import dev.jishu.mihomo.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,8 +29,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
 
 /**
  * VPN 前台服务：本 App 唯一「建网」的地方。
@@ -52,6 +59,28 @@ class MihomoVpnService : VpnService() {
 
     /** 去抖用的重建任务：换网回调会连着来好几次 */
     private var rebuildJob: Job? = null
+
+    /**
+     * 代理链路健康检查任务。活在服务自己的 scope 里，不在 ViewModel 里。
+     *
+     * 之前健康检查在 AppViewModel.pollLoop：Activity 被划掉 / 进程被厂商
+     * 省电策略杀掉后，隧道死了没人重建，用户只能手动断开重连。搬进服务后
+     * 只要前台服务还活着（或被 START_STICKY 拉起来重建隧道），自愈就在。
+     */
+    private var healthJob: Job? = null
+
+    /** 健康检查连续失败次数，任一次成功立即清零。 */
+    private var healthFailures = 0
+
+    /** 上一次「健康检查触发自动重建」的时刻，用来冷却，避免节点挂了时反复重建 */
+    private var lastAutoRebuildAt = 0L
+
+    /**
+     * 连续自动重建的退避层级：3→6→12→30 分钟（见 data/Backoff.kt）。
+     * 节点自己挂了时重建救不回来，退避避免整夜反复重建；
+     * 任意一次探测成功归零。
+     */
+    private var autoRebuildLevel = 0
 
     /**
      * 用户主动断开中。挡住换网回调 / 健康检查触发的重建。
@@ -83,12 +112,14 @@ class MihomoVpnService : VpnService() {
                 shuttingDown = true
                 rebuildJob?.cancel()
                 rebuildJob = null
+                stopHealthWatch()
                 scope.launch { shutdown() }
                 return START_NOT_STICKY
             }
             ACTION_CANCEL -> {
                 // 连接尚未建立就被取消：直接收尾，不建 TUN
                 shuttingDown = true
+                stopHealthWatch()
                 scope.launch {
                     synchronized(tunnelLock) {
                         active = false
@@ -204,6 +235,7 @@ class MihomoVpnService : VpnService() {
             // 而 UI 依旧显示「已连接」——用户看到的就是「连着但没网」。
             attachUnderlyingNetwork()
             startNetworkWatch()
+            startHealthWatch()
         } catch (t: Throwable) {
             active = false
             runCatching { Core.stop() }
@@ -342,6 +374,7 @@ class MihomoVpnService : VpnService() {
         shuttingDown = true
         rebuildJob?.cancel()
         rebuildJob = null
+        stopHealthWatch()
 
         // 锁内拆网：避免和正在跑的 runTunnel()/rebuildTunnel() 交叉，
         // 否则「刚拆完又被建回来」——就是「点了断开还连着」。
@@ -391,6 +424,7 @@ class MihomoVpnService : VpnService() {
 
     override fun onDestroy() {
         active = false
+        stopHealthWatch()
         stopNetworkWatch()
         scope.cancel()
         super.onDestroy()
@@ -518,6 +552,93 @@ class MihomoVpnService : VpnService() {
         }
     }
 
+
+    /* ---------- 代理链路健康检查（自愈） ---------- */
+
+    /**
+     * 连着 VPN 时每 30 秒探一下代理是否真的通；连续失败就到点重建隧道。
+     *
+     * 触发场景实测：手机夜间省电后底层网络重置，内核出站 socket 粘在旧网卡上，
+     * 日志里整屏 dial tcp ... i/o timeout / write udp ... operation not permitted，
+     * 而 TUN 还在、通知还显示「已连接」，用户看到的就是「连着穿云但手机没网」。
+     * 换网回调覆盖不到这种「网络没换、socket 却死了」的情况，靠这里兜底。
+     *
+     * 与换网重建共用 rebuildTunnel + tunnelLock，不会互相打架；
+     * shuttingDown / starting 期间直接跳过，不和用户断开、建网过程抢。
+     */
+    private fun startHealthWatch() {
+        if (healthJob?.isActive == true) return
+        healthJob = scope.launch {
+            while (isActive) {
+                delay(HEALTH_INTERVAL_MS)
+                if (shuttingDown || !active || starting) {
+                    healthFailures = 0
+                    continue
+                }
+                chargeHealthCheck()
+            }
+        }
+    }
+
+    private fun stopHealthWatch() {
+        healthJob?.cancel()
+        healthJob = null
+        healthFailures = 0
+    }
+
+    private suspend fun chargeHealthCheck() = withContext(Dispatchers.IO) {
+        if (shuttingDown || !active || starting) {
+            healthFailures = 0
+            return@withContext
+        }
+        val ok = runCatching { probeProxy() }.getOrDefault(false)
+        if (ok) {
+            healthFailures = 0
+            // 通了就把退避层级归零：下次再出问题重新从 3 分钟起
+            autoRebuildLevel = 0
+            return@withContext
+        }
+        healthFailures++
+        Log.w(TAG, "代理链路健康检查失败 $healthFailures/$HEALTH_FAIL_THRESHOLD")
+        if (healthFailures < HEALTH_FAIL_THRESHOLD) return@withContext
+        healthFailures = 0
+        // 冷却退避：节点自己挂了（而不是本地网络变了）时，重建也没用。
+        // 3→6→12→30 分钟，避免整夜反复重建白耗电、通知栏反复闪「重连中」。
+        val now = System.currentTimeMillis()
+        val cooldown = autoRebuildDelayMs(autoRebuildLevel)
+        if (now - lastAutoRebuildAt < cooldown) {
+            Log.i(TAG, "健康检查失败，但刚重建过（冷却 ${cooldown / 60_000} 分钟），跳过本次")
+            return@withContext
+        }
+        lastAutoRebuildAt = now
+        autoRebuildLevel++
+        Log.i(
+            TAG,
+            "代理连续 $HEALTH_FAIL_THRESHOLD 次探测失败，自动重建隧道" +
+                "（第 $autoRebuildLevel 次，下次冷却 ${autoRebuildDelayMs(autoRebuildLevel) / 60_000} 分钟）",
+        )
+        rebuildTunnel("健康检查失败")
+    }
+
+    /**
+     * 经内核 mixed-port 探一个 204 小页面，返回是否通。
+     * 走 mixed-port（不是直连）测的是「代理链路通不通」，不是本机网通不通。
+     */
+    private fun probeProxy(): Boolean {
+        val port = Prefs(this).mixedPort
+        if (port <= 0) return false
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
+        val client = OkHttpClient.Builder()
+            .proxy(proxy)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+        return client.newCall(Request.Builder().url(HEALTH_TEST_URL).head().build()).execute().use { resp ->
+            resp.isSuccessful
+        }
+    }
+
     /* ---------- 前台通知 ---------- */
 
     private fun startForegroundCompat() {
@@ -581,6 +702,14 @@ class MihomoVpnService : VpnService() {
 
         /** 换网回调连着来好几次（onAvailable + onCapabilitiesChanged），等它安静这么久再重建 */
         private const val REBUILD_DEBOUNCE_MS = 1200L
+
+        /** 健康检查间隔：太密白耗电耗流量，太疏断网后要等很久才自愈 */
+        private const val HEALTH_INTERVAL_MS = 30_000L
+
+        /** 连续探测失败几次才重建：一次失败可能是偶发抖动，别急着拆隧道 */
+        private const val HEALTH_FAIL_THRESHOLD = 2
+
+        private const val HEALTH_TEST_URL = "https://www.gstatic.com/generate_204"
 
         const val ACTION_START = "dev.jishu.mihomo.action.START"
         const val ACTION_STOP = "dev.jishu.mihomo.action.STOP"
@@ -660,7 +789,8 @@ class MihomoVpnService : VpnService() {
         }
 
         /**
-         * 让正在跑的隧道原地重建一次（健康检查连续失败时由 ViewModel 调用）。
+         * 让正在跑的隧道原地重建一次（外部触发入口；健康检查已搬进服务内部，
+         * 不再走这里，保留给 UI/磁贴等需要手动重建的场景）。
          *
          * 走 Intent 而不是静态持实例：省一个 Context 泄漏点，也和
          * start/stop/cancel 保持同一套路子。

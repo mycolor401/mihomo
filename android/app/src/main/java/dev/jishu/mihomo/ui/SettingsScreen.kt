@@ -172,6 +172,7 @@ fun SettingsScreen(
         item(key = "group_sys") {
             val alwaysOn = vm.isAlwaysOnVpn()
             val blockNoVpn = vm.isBlockNoVpn()
+            val batteryExempt = vm.isIgnoringBatteryOptimizations()
             val statusText = when {
                 alwaysOn && blockNoVpn -> "已开启"
                 alwaysOn -> "部分开启"
@@ -183,6 +184,9 @@ fun SettingsScreen(
             SettingsGroup(
                 title = "连接与启动",
                 footer = when {
+                    !batteryExempt ->
+                        "后台保活未放行时，系统省电策略可能在息屏后杀掉穿云。" +
+                            "点「后台保活」去系统电池优化列表里把穿云设为「不优化」"
                     alwaysOn && blockNoVpn -> "VPN 意外断开时会自动阻断流量，避免真实 IP 泄漏"
                     alwaysOn -> "已设为常驻 VPN，但没勾选「阻止无 VPN 连接」，断开时仍会直连"
                     else -> "VPN 断开时流量直接走本机网络，可能暴露真实 IP。开启需用到系统的 VPN 设置页"
@@ -205,6 +209,33 @@ fun SettingsScreen(
                         runCatching {
                             ctx.startActivity(
                                 Intent("android.settings.VPN_SETTINGS")
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }.onFailure {
+                            runCatching {
+                                ctx.startActivity(
+                                    Intent(android.provider.Settings.ACTION_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        }
+                    },
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "后台保活",
+                    value = if (batteryExempt) "已放行" else "未放行",
+                    valueColor = if (batteryExempt) Good else scheme.onSurfaceVariant,
+                    showChevron = true,
+                    // 电池优化豁免只能用户在系统设置里给，App 自己申请不了。
+                    // 跳系统电池优化列表页让用户手动选穿云 →「不优化」；
+                    // 不用 ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS 直达弹窗：
+                    // 那个要额外权限且 Play 政策敏感，侧载虽无碍，列表页更稳妥、
+                    // 国产 ROM 上也更不容易被阉割掉。
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             )
                         }.onFailure {

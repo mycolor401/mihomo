@@ -114,15 +114,20 @@ func TestBuildConfigInjectsDefaultDNS(t *testing.T) {
 	}
 }
 
-func TestBuildConfigKeepsUserDNS(t *testing.T) {
+// sanitizeDNS 的现行策略：强制 fake-ip、境外 nameserver 直连必超时所以剔除。
+// 旧测试断言「用户 dns 原样保留」与该策略脱节，按现行行为改断言。
+func TestBuildConfigSanitizesUserDNS(t *testing.T) {
 	raw := []byte("dns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [1.1.1.1]\n")
 	out, err := buildConfig(raw, 9, "system", 1500, "", SplitOff, "", "", "")
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
 	dns, _ := mustParse(t, out)["dns"].(map[string]any)
-	if dns == nil || dns["enhanced-mode"] != "redir-host" {
-		t.Errorf("用户自定义 dns 不应被覆盖，实际 %v", dns)
+	if dns == nil || dns["enhanced-mode"] != "fake-ip" {
+		t.Errorf("dns 应被强制为 fake-ip，实际 %v", dns)
+	}
+	if ns, _ := dns["nameserver"].([]any); len(ns) == 1 && ns[0] == "1.1.1.1" {
+		t.Errorf("境外 nameserver 应被剔除，实际 %v", dns["nameserver"])
 	}
 }
 
