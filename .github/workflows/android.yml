@@ -127,14 +127,14 @@ jobs:
         run: |
           echo "STEP ndk $(date -u +%T)" >> $STEPLOG
           SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-          NDK_DIR=$(ls -d "$SDK"/ndk/27.* 2>/dev/null | sort -V | tail -1 || true)
+          NDK_DIR=$(ls -d "$SDK"/ndk/28.* 2>/dev/null | sort -V | tail -1 || true)
           if [ -z "$NDK_DIR" ]; then
             NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
           fi
           if [ -z "$NDK_DIR" ]; then
-            echo "未预装 NDK，安装 r27 ..."
+            echo "未预装 NDK r28，安装 r28 ..."
             printf 'y\n%.0s' $(seq 1 60) | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.3.13750724" 2>&1 | tee /tmp/ndk-install.log || true
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" 2>&1 | tee /tmp/ndk-install.log || true
             NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
           fi
           [ -n "$NDK_DIR" ] || { echo "NDK 不可用"; exit 1; }
@@ -180,13 +180,26 @@ jobs:
           #   —— TUN 同样起不来。
           #
           # 代价：内核无法按包名解析进程；分流在 VpnService.Builder 层完成，不受影响。
+          # -extldflags=-Wl,-z,max-page-size=16384：16KB 页对齐。
+          # NDK r28 起默认 16KB 对齐，这里再显式传一遍双保险 ——
+          # gomobile 走外部链接器，不传的话 Go 侧默认对齐可能仍是 4KB，
+          # 在 16KB 页设备（Android 15+ 部分机型）上装不上/崩。构建后有校验步骤兜底。
           gomobile bind \
             -target="$ABIS" \
             -androidapi 21 \
             -tags "cmfa with_gvisor" \
+            -ldflags="-extldflags=-Wl,-z,max-page-size=16384" \
             -o android/local-repo/dev/jishu/mihomocore/1.0.0/mihomocore-1.0.0.aar \
             ./mobile 2>&1 | tee /tmp/bind.log
           ls -lh android/local-repo/dev/jishu/mihomocore/1.0.0/
+
+      - name: Verify 16KB alignment (core AAR)
+        run: |
+          echo "STEP check-16kb-aar $(date -u +%T)" >> $STEPLOG
+          set -e
+          rm -rf /tmp/aar && mkdir -p /tmp/aar
+          unzip -q android/local-repo/dev/jishu/mihomocore/1.0.0/mihomocore-1.0.0.aar -d /tmp/aar
+          find /tmp/aar -name '*.so' -print0 | xargs -0 bash .github/check-16kb.sh
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -275,6 +288,11 @@ jobs:
             ABI=$(echo "$BADGING" | grep -oE "arm64-v8a" | head -1)
             echo "   ABI: $ABI"
             ABIS="$ABIS $ABI"
+
+            # APK 里所有 .so 都要 16KB 对齐（不只内核，第三方库也算）
+            rm -rf /tmp/apkso && mkdir -p /tmp/apkso
+            unzip -q -o "$APK" 'lib/*/*.so' -d /tmp/apkso || true
+            find /tmp/apkso -name '*.so' -print0 | xargs -0 -r bash .github/check-16kb.sh
           done
 
           echo "ABI 集合:$ABIS"
