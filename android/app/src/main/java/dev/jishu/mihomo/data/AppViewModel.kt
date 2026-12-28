@@ -113,20 +113,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 「连接中」超时守护：卡住就自动回落到未连接并报错。 */
     private var connectWatchdog: Job? = null
 
-    /** 代理链路健康检查连续失败次数，任一次成功立即清零。 */
-    private var healthFailures = 0
-
-    /** 上一次「健康检查触发自动重建」的时刻，用来冷却，避免节点挂了时反复重建 */
-    private var lastAutoRebuildAt = 0L
-
-    /**
-     * 连续自动重建的退避层级：0→3分钟、1→6分钟、2→12分钟、3+→30分钟。
-     *
-     * 节点自己挂了时重建救不回来，写死 3 分钟冷却会整夜反复重建（实测日志里
-     * 一晚上几十次 mihomo loaded）。退避后连败会沉到 30 分钟一次；
-     * 任意一次探测成功就归零（见 chargeHealthCheck）。
-     */
-    private var autoRebuildLevel = 0
 
     init {
         _profiles.value = store.profiles()
@@ -249,77 +235,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /* ---------- 轮询 ---------- */
 
     private suspend fun pollLoop() {
-        var lastHealthAt = 0L
+        // 只刷 UI 状态。代理链路健康检查已搬进 MihomoVpnService：
+        // 它活在 viewModelScope 时，Activity 被划掉/进程被杀后隧道死了没人重建。
         while (currentCoroutineContext().isActive) {
             refresh()
-            // 健康检查：TUN 还在、界面显示已连接，但内核其实已经出不去流量时自动重建隧道。
-            // 触发场景实测：手机夜间省电后底层网络重置，内核出站 socket 粘在旧网卡上，
-            // 日志里整屏 dial tcp ... i/o timeout / write udp ... operation not permitted，
-            // 而 UI 依旧显示「已连接」，用户看到的就是「连着穿云但手机没网」。
-            val now = System.currentTimeMillis()
-            if (now - lastHealthAt >= HEALTH_INTERVAL) {
-                lastHealthAt = now
-                chargeHealthCheck()
-            }
             delay(POLL_INTERVAL)
-        }
-    }
-
-    /**
-     * 连着 VPN 时探一下代理是否真的通；连续失败就到点重建隧道。
-     *
-     * 只在「VPN 已连接」时才探 —— 没连的时候本来就不通，探了没意义还扰民。
-     * 探测走内核 mixed-port（不是直连），这样测的是「代理链路通不通」而不是本机网通不通。
-     */
-    private suspend fun chargeHealthCheck() = withContext(Dispatchers.IO) {
-        if (!MihomoVpnService.active) {
-            healthFailures = 0
-            return@withContext
-        }
-        val ok = runCatching { probeProxy() }.getOrDefault(false)
-        if (ok) {
-            healthFailures = 0
-            // 通了就把退避层级归零：下次再出问题重新从 3 分钟起
-            autoRebuildLevel = 0
-            return@withContext
-        }
-        healthFailures++
-        Log.w(TAG, "代理链路健康检查失败 $healthFailures/$HEALTH_FAIL_THRESHOLD")
-        if (healthFailures >= HEALTH_FAIL_THRESHOLD) {
-            healthFailures = 0
-            // 冷却：节点自己挂了（而不是本地网络变了）时，重建也没用。
-            // 用退避（3→6→12→30 分钟）而不是写死的 3 分钟 —— 节点挂了整夜
-            // 反复重建只会白耗电、刷日志、通知栏反复闪「重连中」。
-            val now = System.currentTimeMillis()
-            val cooldown = autoRebuildDelayMs(autoRebuildLevel)
-            if (now - lastAutoRebuildAt < cooldown) {
-                Log.i(TAG, "健康检查失败，但刚重建过（冷却 ${cooldown / 60_000} 分钟），跳过本次")
-                return@withContext
-            }
-            lastAutoRebuildAt = now
-            autoRebuildLevel++
-            Log.i(
-                TAG,
-                "代理连续 $HEALTH_FAIL_THRESHOLD 次探测失败，自动重建隧道" +
-                    "（第 $autoRebuildLevel 次，下次冷却 ${autoRebuildDelayMs(autoRebuildLevel) / 60_000} 分钟）",
-            )
-            MihomoVpnService.rebuildNow(getApplication())
-        }
-    }
-
-    /** 经内核 mixed-port 探一个 204 小页面，返回是否通。 */
-    private fun probeProxy(): Boolean {
-        val port = prefs.mixedPort
-        if (port <= 0) return false
-        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
-        val client = OkHttpClient.Builder()
-            .proxy(proxy)
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(false)
-            .build()
-        return client.newCall(Request.Builder().url(TEST_URL).head().build()).execute().use { resp ->
-            resp.isSuccessful
         }
     }
 
@@ -478,6 +398,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun isBlockNoVpn(): Boolean = runCatching {
         val ctx = getApplication<Application>()
         Settings.Secure.getInt(ctx.contentResolver, ALWAYS_ON_VPN_LOCKDOWN, 0) == 1
+    }.getOrDefault(false)
+
+    /**
+     * 是否已被系统电池优化豁免（后台保活的前提）。
+     *
+     * 没豁免时，Android 17 + 国产 ROM 的省电策略会杀前台服务进程，
+     * 表现就是「放一晚上穿云自己断了」。App 没法自己豁免自己，
+     * 只能检测后引导用户去系统设置里放行（见 SettingsScreen「后台保活」行）。
+     */
+    fun isIgnoringBatteryOptimizations(): Boolean = runCatching {
+        val ctx = getApplication<Application>()
+        val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+        pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
     }.getOrDefault(false)
 
     /* ---------- 日志 ---------- */
@@ -1051,10 +984,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val TEST_URL = "https://www.gstatic.com/generate_204"
         private const val AUTO_UPDATE_INTERVAL = 6 * 60 * 60 * 1000L
 
-        /** 健康检查间隔：太密会白白耗电耗流量，太疏断网后要等很久才自愈 */
-        private const val HEALTH_INTERVAL = 30_000L
-        /** 连续几次失败才认为「断了」并重建 —— 偶发抖动不算 */
-        private const val HEALTH_FAIL_THRESHOLD = 2
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")
         private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")
         private val LOG_LEVEL_NAMES = listOf("silent", "error", "warning", "info", "debug", "verbose")

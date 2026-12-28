@@ -11,7 +11,7 @@ package dev.jishu.mihomo.data
  * 白耗电、日志刷屏、通知栏反复闪「重连中」，而问题一点没解决。
  * 退避之后前几次还算积极（真有偶发问题能自愈），连败就沉到 30 分钟一次。
  *
- * 只要任意一次探测成功，调用方就把重建计数归零（见 AppViewModel.chargeHealthCheck）。
+ * 只要任意一次探测成功，调用方就把重建计数归零（见 MihomoVpnService.chargeHealthCheck）。
  *
  * @param rebuildsDone 已经连续自动重建过的次数（0 = 还没重建过）
  */
