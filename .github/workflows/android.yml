@@ -97,3 +97,268 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK (复用 runner 镜像)
+        run: |
+          echo "STEP sdk-env $(date -u +%T)" >> $STEPLOG
+          SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          {
+            echo "SDK=$SDK"
+            echo "--- platforms ---"; ls "$SDK/platforms" 2>/dev/null || echo "(无)"
+            echo "--- build-tools ---"; ls "$SDK/build-tools" 2>/dev/null || echo "(无)"
+            echo "--- ndk ---"; ls "$SDK/ndk" 2>/dev/null || echo "(无)"
+          } | tee /tmp/sdk-probe.log
+
+      - name: Locate NDK
+        run: |
+          echo "STEP ndk $(date -u +%T)" >> $STEPLOG
+          SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          NDK_DIR=$(ls -d "$SDK"/ndk/28.* 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          if [ -z "$NDK_DIR" ]; then
+            echo "未预装 NDK r28，安装 r28 ..."
+            printf 'y\n%.0s' $(seq 1 60) | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" 2>&1 | tee /tmp/ndk-install.log || true
+            NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          [ -n "$NDK_DIR" ] || { echo "NDK 不可用"; exit 1; }
+
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "using NDK: $NDK_DIR"
+
+      - name: Install gomobile
+        run: |
+          echo "STEP gomobile-install $(date -u +%T)" >> $STEPLOG
+          set -o pipefail
+          go install golang.org/x/mobile/cmd/gomobile@latest 2>&1 | tee /tmp/gomobile-install.log
+          go install golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee -a /tmp/gomobile-install.log
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          # GOFLAGS 按空格切分，带空格的 -ldflags=-s -w 会被拆坏，这里只放合法 build flag
+          go env -w GOFLAGS="-mod=mod -trimpath"
+
+      - name: Register x/mobile as tool dependency
+        run: |
+          echo "STEP go-get-tool $(date -u +%T)" >> $STEPLOG
+          set -o pipefail
+          go get -tool golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee /tmp/goget.log
+          grep -n "^tool " go.mod || true
+
+      - name: Build core AAR (arm64)
+        run: |
+          echo "STEP bind $(date -u +%T)" >> $STEPLOG
+          set -o pipefail
+          mkdir -p android/local-repo/dev/jishu/mihomocore/1.0.0
+          # 两个标签缺一不可，少任何一个 TUN 都起不来：
+          #
+          # cmfa
+          #   不加时 sing-tun 走 server_android.go，要读 /data/system/packages.xml
+          #   构建 uid→包名表，普通 App 无此权限 → TUN 监听失败（core.log 里是
+          #   "read packages list: permission denied"）。
+          #   加上后 features.CMFA=true，改用 server_notandroid.go 的空实现
+          #   buildAndroidRules，这正是 Clash Meta for Android 的做法。
+          #
+          # with_gvisor
+          #   mixed / gvisor 栈依赖内嵌的 gvisor，默认不编译进二进制。
+          #   不加时报 "gVisor is not included in this build, rebuild with -tags with_gvisor"
+          #   —— TUN 同样起不来。
+          #
+          # 代价：内核无法按包名解析进程；分流在 VpnService.Builder 层完成，不受影响。
+          # -extldflags=-Wl,-z,max-page-size=16384：16KB 页对齐。
+          # NDK r28 起默认 16KB 对齐，这里再显式传一遍双保险 ——
+          # gomobile 走外部链接器，不传的话 Go 侧默认对齐可能仍是 4KB，
+          # 在 16KB 页设备（Android 15+ 部分机型）上装不上/崩。构建后有校验步骤兜底。
+          gomobile bind \
+            -target="$ABIS" \
+            -androidapi 21 \
+            -tags "cmfa with_gvisor" \
+            -ldflags="-extldflags=-Wl,-z,max-page-size=16384" \
+            -o android/local-repo/dev/jishu/mihomocore/1.0.0/mihomocore-1.0.0.aar \
+            ./mobile 2>&1 | tee /tmp/bind.log
+          ls -lh android/local-repo/dev/jishu/mihomocore/1.0.0/
+
+      - name: Verify 16KB alignment (core AAR)
+        run: |
+          echo "STEP check-16kb-aar $(date -u +%T)" >> $STEPLOG
+          set -e
+          rm -rf /tmp/aar && mkdir -p /tmp/aar
+          unzip -q android/local-repo/dev/jishu/mihomocore/1.0.0/mihomocore-1.0.0.aar -d /tmp/aar
+          find /tmp/aar -name '*.so' -print0 | xargs -0 bash .github/check-16kb.sh
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Kotlin 编译 + JVM 单测
+        run: |
+          echo "STEP unit-test $(date -u +%T)" >> $STEPLOG
+          set -o pipefail
+          gradle -p android --no-daemon testDebugUnitTest 2>&1 | tee /tmp/test.log
+
+      - name: 单测报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: android/app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Prepare signing config
+        id: signing
+        # 密钥与密码一律从 Actions Secrets 读，绝不写进仓库。
+        #
+        # 之前这里有两个严重错误，导致签名私钥在公开仓库里裸奔：
+        #   1. 密码明文硬编码在 workflow 里（公开仓库，等于没有密码）
+        #   2. 兜底读仓库里的密钥库文件，于是私钥本身也公开了
+        # 任何人都能下载私钥 + 读到密码，签出与官方同源的 APK。
+        # 现在缺 Secret 直接失败，也不再「自动生成临时密钥」——
+        # 临时密钥签出来的包会让用户下次无法覆盖升级，比构建失败更糟。
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          echo "STEP keystore $(date -u +%T)" >> $STEPLOG
+          set -e
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "缺少签名 Secrets：ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS"
+            exit 1
+          fi
+          printf '%s' "$KS_B64" | base64 -d > android/ci-release.jks
+          echo "source=secret" >> "$GITHUB_OUTPUT"
+          keytool -list -keystore android/ci-release.jks -storepass "$KS_PASS" | head -6
+
+      - name: Build release APK (universal=false)
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          echo "STEP assemble $(date -u +%T)" >> $STEPLOG
+          set -o pipefail
+          gradle -p android --no-daemon assembleRelease \
+            -PkeystorePath="$(pwd)/android/ci-release.jks" \
+            -PkeystorePassword="$KS_PASS" \
+            -PkeyAlias="$KEY_ALIAS" \
+            -PkeyPassword="$KS_PASS" \
+            -PappVersionName="${{ github.event.inputs.version_name || github.ref_name }}" \
+            -PappVersionCode="${{ github.run_number }}" 2>&1 | tee /tmp/gradle.log
+          echo "--- 产物清单 ---"
+          ls -lh android/app/build/outputs/apk/release/
+
+      - name: Verify APK (签名 / 包名 / VPN 声明 / ABI 全覆盖)
+        run: |
+          echo "STEP verify-apk $(date -u +%T)" >> $STEPLOG
+          set -e
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)
+          shopt -s nullglob
+          APKS=(android/app/build/outputs/apk/release/*.apk)
+          shopt -u nullglob
+          [ ${#APKS[@]} -gt 0 ] || { echo "没有产出 APK"; exit 1; }
+
+          ABIS=""
+          for APK in "${APKS[@]}"; do
+            echo "== $(basename "$APK")  $(du -h "$APK" | cut -f1)"
+            "$BT/apksigner" verify --print-certs "$APK" | head -3
+
+            BADGING=$("$BT/aapt2" dump badging "$APK")
+            echo "$BADGING" | grep -q "package: name='dev.jishu.mihomo'" || { echo "包名不对"; exit 1; }
+            "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -q "MihomoVpnService" \
+              || { echo "没有 VpnService 声明"; exit 1; }
+            "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -q "BIND_VPN_SERVICE" \
+              || { echo "缺少 BIND_VPN_SERVICE"; exit 1; }
+
+            ABI=$(echo "$BADGING" | grep -oE "arm64-v8a" | head -1)
+            echo "   ABI: $ABI"
+            ABIS="$ABIS $ABI"
+
+            # APK 里所有 .so 都要 16KB 对齐（不只内核，第三方库也算）
+            rm -rf /tmp/apkso && mkdir -p /tmp/apkso
+            unzip -q -o "$APK" 'lib/*/*.so' -d /tmp/apkso || true
+            find /tmp/apkso -name '*.so' -print0 | xargs -0 -r bash .github/check-16kb.sh
+          done
+
+          echo "ABI 集合:$ABIS"
+          echo "$ABIS" | grep -q "arm64-v8a" || { echo "缺少 arm64-v8a 包"; exit 1; }
+          echo "OK"
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          find android/app/build/outputs/apk/release -name "*.apk" -exec cp {} out/ \;
+          ls -lh out/
+          echo "### 构建产物" >> $GITHUB_STEP_SUMMARY
+          for f in out/*.apk; do
+            echo "- \`$(basename "$f")\` $(du -h "$f" | cut -f1)  sha256=$(sha256sum "$f" | cut -d' ' -f1)" >> $GITHUB_STEP_SUMMARY
+          done
+          echo "- 签名来源: ${{ steps.signing.outputs.source }}（repo = 仓库内固定 keystore）" >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mihomo-android-apk
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      # 打 tag（v*）时自动发版：按 ABI 拆开的 APK 全部挂到 Release 资产上
+      - name: Prepare release body
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          bash .github/release-body.sh
+
+      - name: Publish Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.apk
+          name: ${{ github.ref_name }}
+          fail_on_unmatched_files: true
+          body_path: release-body.md
+
+      - name: Publish failure log
+        if: failure()
+        continue-on-error: true
+        run: |
+          mkdir -p ci-logs
+          {
+            echo "# build 失败 @ $(date -u +%FT%TZ)"
+            echo ""
+            echo "- commit: $GITHUB_SHA"
+            echo "- run: $GITHUB_RUN_ID"
+            echo "- go: $(go version 2>&1)"
+            echo "- sdk: ${ANDROID_SDK_ROOT:-未设置}"
+            echo "- ndk: ${ANDROID_NDK_HOME:-未设置}"
+            echo ""
+            echo "## 步骤轨迹（最后一行 = 卡住的位置）"
+            echo '```'
+            cat $STEPLOG 2>/dev/null || echo "(无)"
+            echo '```'
+            for f in /tmp/sdk-probe.log /tmp/ndk-install.log /tmp/gomobile-install.log /tmp/goget.log /tmp/bind.log /tmp/test.log /tmp/gradle.log; do
+              [ -f "$f" ] || continue
+              echo ""
+              echo "## $f"
+              echo '```'
+              tail -150 "$f"
+              echo '```'
+            done
+          } > ci-logs/build-failure.md
+          # 不再提交回仓库：失败日志只留在 Actions 页面（本步骤摘要 + 上方各步骤的原始输出）
+          cat ci-logs/build-failure.md >> "$GITHUB_STEP_SUMMARY"
