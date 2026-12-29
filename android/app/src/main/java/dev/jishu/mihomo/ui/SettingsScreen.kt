@@ -826,6 +826,7 @@ private fun AppVersionRow(vm: AppViewModel, state: UiState) {
     val status = when {
         progress != null -> "正在下载 ${(progress * 100).toInt()}%"
         apkPath != null -> "下载完成，点右侧安装"
+        state.updateChecking -> "正在检查更新…"
         updErr != null -> updErr
         newVersion != null -> "发现新版本 $newVersion"
         else -> "已是最新 · ${vm.appVersion}"
@@ -877,9 +878,9 @@ private fun AppVersionRow(vm: AppViewModel, state: UiState) {
                 )
 
                 else -> SmallAction(
-                    "检查更新",
+                    if (state.updateChecking) "检查中…" else "检查更新",
                     primary = false,
-                    enabled = !state.busy,
+                    enabled = !state.busy && !state.updateChecking,
                     onClick = vm::checkUpdate,
                 )
             }
@@ -887,7 +888,7 @@ private fun AppVersionRow(vm: AppViewModel, state: UiState) {
     )
 
     // 有新版本时可以忽略掉，不必强留
-    if (newVersion != null && apkPath == null && progress == null) {
+    if (newVersion != null && apkPath == null && progress == null && !state.updateChecking) {
         Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
             SmallAction("暂不更新", primary = false, onClick = vm::dismissUpdate)
         }

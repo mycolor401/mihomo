@@ -4,6 +4,18 @@
 「这一版的变化」位置（占位标记是 `.github/release-template.md` 里的 `<!-- CHANGELOG -->`）。
 标题可写 tag 全名（`## v2.0.9-android`），也可写简写（`## 2.0.9`）。
 
+## v2.0.32-android
+- **修连着别的 VPN 时「检查更新」点了没反应**
+  - 原因：另一个 VPN 的共享出口 IP 访问 GitHub REST API 会撞上未认证限流
+    （实测 403 API rate limit exceeded），而 `checkUpdate()` 把失败静默吞掉，
+    界面一直停在「已是最新 · 2.0.30」，看起来就像按钮点不动
+  - 检查更新改为多通道：每条出口先试 REST API，失败自动退回 github.com 的
+    releases/latest 发布页（跟随重定向解析 tag，再拼 APK 地址，实测可用）；
+    出口顺序为「本地内核代理 → 直连」，下载 APK 前的版本探测同样复用这套通道
+  - 检查期间按钮显示「检查中…」并禁用；失败在版本行显示按通道汇总的原因
+    （如 `检查更新失败：直连: 接口 HTTP 403 / 网页 超时`），不再假装已是最新
+  - 新增单测 `UpdateCheckerTest`：覆盖发布页地址的 tag 解析与异常地址兜底
+
 ## v2.0.31-android
 - **修 TUN 栈（Mips）等设置「点了像没生效」**
   - 设置页的 TUN 栈 / 日志级别 / DNS / IPv6 / 测速地址 / 自动更新 / 开机自启改为从

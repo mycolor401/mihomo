@@ -14,6 +14,7 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -29,6 +30,7 @@ object UpdateChecker {
     private const val TAG = "UpdateChecker"
     private const val REPO = "mycolor401/mihomo"
     private const val LATEST_URL = "https://api.github.com/repos/$REPO/releases/latest"
+    private const val RELEASE_PAGE = "https://github.com/$REPO/releases/latest"
     private const val APK_NAME = "app-arm64-v8a-release.apk"
 
     private val http = OkHttpClient.Builder()
@@ -71,38 +73,114 @@ object UpdateChecker {
         val sizeBytes: Long,
     )
 
-    /** 拉最新 release；失败（断网 / 限流 / 解析不到）返回 null，调用方静默跳过。 */
-    fun latest(): ReleaseInfo? {
-        // 用块体而不是 `= runCatching { ... }`：里面要提前返回，
-        // 表达式体函数不允许 return（Kotlin: Returns are not allowed for functions with expression body）
-        return runCatching {
-            val req = Request.Builder()
-                .url(LATEST_URL)
-                .header("User-Agent", "Chuanyun-Android")
-                .header("Accept", "application/vnd.github+json")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    Log.w(TAG, "检查更新失败 HTTP ${resp.code}")
-                    return@use null
+    /**
+     * 检查更新用的短超时客户端。查版本要尽快给反馈，不能像下载那样等 60 秒。
+     * port > 0 时走本地内核的 mixed-port（机场线路），否则直连当前系统网络。
+     */
+    private fun checkClient(port: Int): OkHttpClient {
+        val b = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
+        if (port > 0) b.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port)))
+        return b.build()
+    }
+
+    /**
+     * 拉最新 Release。
+     *
+     * 每条出口（本地内核代理 / 直连）都按两条通道依次试：
+     *  1) GitHub REST API（信息最全）；
+     *  2) github.com 的 releases/latest 发布页（跟随重定向解析 tag，再拼 APK 地址）。
+     *
+     * 为什么要有 2)：连着别的 VPN / 共享出口 IP 时，未认证的 REST API 很容易撞上
+     * 60 次/小时的限流直接 403（实测如此），而网页版没有这个限制（实测 200）。
+     * 之前只有 API 一条路，失败还被上层静默吞掉，用户看到的就是「点了没反应」。
+     *
+     * @param proxyPort 本地内核 mixed-port，<= 0 表示只直连
+     * @return 成功带 release 信息；失败带按通道汇总的可展示原因
+     */
+    fun latest(proxyPort: Int = 0): Result<ReleaseInfo> {
+        val paths = buildList {
+            if (proxyPort > 0) add(proxyPort)
+            add(0)
+        }
+        val errors = mutableListOf<String>()
+        for (port in paths) {
+            val label = if (port > 0) "代理" else "直连"
+            val client = checkClient(port)
+            val api = runCatching { fetchFromApi(client) }
+            api.getOrNull()?.let { return Result.success(it) }
+            val page = runCatching { fetchFromPage(client) }
+            page.getOrNull()?.let { return Result.success(it) }
+            errors += "$label: 接口 ${reasonOf(api.exceptionOrNull())} / 网页 ${reasonOf(page.exceptionOrNull())}"
+        }
+        return Result.failure(IOException(errors.joinToString("；")))
+    }
+
+    /** 走 GitHub REST API 查最新 release；任何失败都抛异常，由 latest() 汇总。 */
+    private fun fetchFromApi(client: OkHttpClient): ReleaseInfo {
+        val req = Request.Builder()
+            .url(LATEST_URL)
+            .header("User-Agent", "Chuanyun-Android")
+            .header("Accept", "application/vnd.github+json")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            val text = resp.body?.string() ?: throw IOException("响应为空")
+            val obj = JsonHolder.json.parseToJsonElement(text).jsonObject
+            val tag = obj["tag_name"]?.jsonPrimitive?.content ?: throw IOException("缺少 tag_name")
+            val assets = obj["assets"]?.jsonArray ?: throw IOException("缺少 assets")
+            var url: String? = null
+            var size = 0L
+            assets.forEach { el ->
+                val a = runCatching { el.jsonObject }.getOrNull() ?: return@forEach
+                if (a["name"]?.jsonPrimitive?.content == APK_NAME) {
+                    url = a["browser_download_url"]?.jsonPrimitive?.content
+                    size = a["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
                 }
-                val text = resp.body?.string() ?: return@use null
-                val obj = JsonHolder.json.parseToJsonElement(text).jsonObject
-                val tag = obj["tag_name"]?.jsonPrimitive?.content ?: return@use null
-                val assets = obj["assets"]?.jsonArray ?: return@use null
-                var url: String? = null
-                var size = 0L
-                assets.forEach { el ->
-                    val a = runCatching { el.jsonObject }.getOrNull() ?: return@forEach
-                    if (a["name"]?.jsonPrimitive?.content == APK_NAME) {
-                        url = a["browser_download_url"]?.jsonPrimitive?.content
-                        size = a["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                    }
-                }
-                val apkUrl = url ?: return@use null
-                ReleaseInfo(normalizeVersion(tag), apkUrl, size)
             }
-        }.onFailure { Log.w(TAG, "检查更新异常", it) }.getOrNull()
+            val apkUrl = url ?: throw IOException("未找到安装包")
+            return ReleaseInfo(normalizeVersion(tag), apkUrl, size)
+        }
+    }
+
+    /** 走发布页查最新 release：releases/latest 会 302 到 releases/tag/<tag>。 */
+    private fun fetchFromPage(client: OkHttpClient): ReleaseInfo {
+        val req = Request.Builder()
+            .url(RELEASE_PAGE)
+            .header("User-Agent", "Chuanyun-Android")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            val tag = tagFromReleaseUrl(resp.request.url.toString()) ?: throw IOException("发布页地址异常")
+            val apkUrl = "https://github.com/$REPO/releases/download/$tag/$APK_NAME"
+            return ReleaseInfo(normalizeVersion(tag), apkUrl, 0L)
+        }
+    }
+
+    /** 从 releases/latest 跟随重定向后的最终地址里取 tag；取不到返回 null。 */
+    internal fun tagFromReleaseUrl(url: String): String? {
+        val marker = "/releases/tag/"
+        val idx = url.indexOf(marker)
+        if (idx < 0) return null
+        val tag = url.substring(idx + marker.length)
+            .substringBefore('?')
+            .substringBefore('#')
+            .trim('/')
+        if (tag.isEmpty()) return null
+        // 只认形如 v2.0.31-android / 2.0.31 的版本 tag，避免把别的路径片段当版本号
+        if (!tag.startsWith("v") && tag.firstOrNull()?.isDigit() != true) return null
+        return tag
+    }
+
+    /** 把异常压成一句能塞进设置页副标题的短原因。 */
+    private fun reasonOf(t: Throwable?): String = when (t) {
+        null -> "未知错误"
+        is java.net.SocketTimeoutException -> "超时"
+        is java.net.UnknownHostException -> "无法解析域名"
+        is java.net.ConnectException -> "连接被拒绝"
+        else -> t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
     }
 
     /** 把 tag（v2.0.13-android）归一成纯版本号（2.0.13）。 */

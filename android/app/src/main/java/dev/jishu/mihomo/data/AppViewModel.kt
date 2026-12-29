@@ -863,18 +863,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 检查新版本。查到就写进 state，由设置页展示「有新版本」入口。
      *
-     * 抓不到（断网 / GitHub 限流 / 解析失败）就静默跳过，不打扰用户 ——
-     * 更新提示不是核心功能，失败不该弹错误。
+     * 查不到不能再静默跳过：之前断网、GitHub API 限流（连别的 VPN 时共享出口 IP
+     * 常被 403）、解析失败全都直接 return，界面停在「已是最新」，用户点了
+     * 以为按钮坏了。现在检查期间置 updateChecking（按钮变「检查中…」），
+     * 失败把按通道汇总的原因写进 updateError 显示出来。
      */
     fun checkUpdate() {
+        if (_state.value.updateChecking) return
+        _state.update { it.copy(updateChecking = true, updateError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val latest = UpdateChecker.latest() ?: return@launch
-            val current = currentVersionName()
-            if (current.isBlank() || !UpdateChecker.isNewer(latest.version, current)) {
-                _state.update { it.copy(updateVersion = null) }
-                return@launch
+            val proxyPort = runCatching { api().call("/configs").obj()?.int("mixed-port") }.getOrNull()
+                ?: prefs.mixedPort
+            val result = runCatching { UpdateChecker.latest(proxyPort) }
+                .getOrElse { Result.failure(it) }
+            result.onSuccess { latest ->
+                val current = currentVersionName()
+                if (current.isBlank() || !UpdateChecker.isNewer(latest.version, current)) {
+                    _state.update { it.copy(updateVersion = null, updateError = null, updateChecking = false) }
+                } else {
+                    _state.update { it.copy(updateVersion = latest.version, updateError = null, updateChecking = false) }
+                }
+            }.onFailure { t ->
+                _state.update {
+                    it.copy(updateChecking = false, updateError = "检查更新失败：${t.message ?: "网络异常"}")
+                }
             }
-            _state.update { it.copy(updateVersion = latest.version, updateError = null) }
         }
     }
 
@@ -888,16 +901,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         UpdateChecker.resetCancel()
         _state.update { it.copy(updateProgress = 0f, updateError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val info = UpdateChecker.latest()
-            if (info == null) {
-                _state.update { it.copy(updateProgress = null, updateError = "获取版本信息失败") }
-                return@launch
-            }
             // 本应用被 addDisallowedApplication 排除在 VPN 外，直连 GitHub 很慢；
             // 优先走内核 mixed-port（机场线路），代理不可用再让下载器自己回退直连。
             // 端口以内核实际配置为准；接口读不到时回退用户设置值（不是写死的 7890 ——
             // 用户把端口改成 7891 后，写死的默认值会连到别人占着的端口上）。
-            val proxyPort = api().call("/configs").obj()?.int("mixed-port") ?: prefs.mixedPort
+            val proxyPort = runCatching { api().call("/configs").obj()?.int("mixed-port") }.getOrNull()
+                ?: prefs.mixedPort
+            // 查版本信息同样走「代理→直连，API→网页」多通道：
+            // 共享出口被 GitHub API 限流（403）时也要能拿到下载地址
+            val info = UpdateChecker.latest(proxyPort).getOrNull()
+            if (info == null) {
+                _state.update { it.copy(updateProgress = null, updateError = "获取版本信息失败") }
+                return@launch
+            }
             // onProgress 必须具名传：混合用了具名参数后，括号外尾随 lambda 无处安放
             // （函数最后一个参数是 mixedPort: Int，不是函数类型，Kotlin 不会把它当尾随 lambda）
             val apk = UpdateChecker.download(

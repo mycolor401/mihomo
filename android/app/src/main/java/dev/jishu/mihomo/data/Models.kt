@@ -135,6 +135,8 @@ data class UiState(
     val updateApkPath: String? = null,
     /** 自更新：错误提示（检查失败 / 下载失败 / 没给安装权限） */
     val updateError: String? = null,
+    /** 自更新：正在检查新版本（按钮置灰显示「检查中…」） */
+    val updateChecking: Boolean = false,
     /** 生效中的分流规则（来自内核 /rules），按真实顺序 */
     val rules: List<RuleItem> = emptyList(),
     /** 正在测速的节点名：驱动延迟胶囊的进行中动效，空集表示没有在测 */
