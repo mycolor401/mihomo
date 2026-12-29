@@ -390,6 +390,29 @@ func splitPackages(packages string) []string {
 	return out
 }
 
+// normalizeStack 把 App 侧传来的 TUN 栈名归一化为内核 constant.TUNStack
+// 认识的四种之一（mips / mixed / gvisor / system）。
+//
+// 内核 config.RawTun.Stack 的类型是 constant.TUNStack，YAML 解析走
+// TUNStack.UnmarshalText：只要值不在 constant.StackTypeMapping 里（空串、
+// 拼错、带空格或大写），就会返回 "invalid tun stack"，整份配置装载失败。
+// 之前只兜了空串，其他非法值原样写进配置；这里统一回落默认 mips
+// （内核 TUN 默认栈，也是设置里的推荐项）。
+func normalizeStack(stack string) string {
+	switch strings.ToLower(strings.TrimSpace(stack)) {
+	case "mips":
+		return "mips"
+	case "mixed":
+		return "mixed"
+	case "gvisor":
+		return "gvisor"
+	case "system":
+		return "system"
+	default:
+		return "mips"
+	}
+}
+
 // buildConfig 把 App 侧的原始配置与运行时参数合成最终配置。
 //
 // 除 geo 数据可用性检查（读 home 下的数据文件，见 geo.go）外不碰
@@ -450,13 +473,13 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 	doc["unified-delay"] = true
 
 	if tunFd > 0 {
-		stackName := stack
-		if stackName == "" {
-			// 默认 mips：ClashMetaForAndroid 的 tunStackMode 默认值，
-			// 也是内核 TUN 的默认栈（listener/parse.go）。mixed 是
-			// system+gVisor 混合，兼容问题更多，留作设置里手动切。
-			stackName = "mips"
+		// 默认 mips：内核 TUN 的默认栈，也是设置里的推荐项。mixed 是
+		// system+gVisor 混合，兼容问题更多，留作设置里手动切。
+		stackName := normalizeStack(stack)
+		if raw := strings.ToLower(strings.TrimSpace(stack)); raw != "" && raw != stackName {
+			log.Warnln("[APP] TUN stack %q 无法识别，回落为 %q", stack, stackName)
 		}
+		log.Infoln("[APP] TUN stack requested=%q effective=%q", stack, stackName)
 		tun := map[string]any{
 			"enable":          true,
 			"stack":           stackName,

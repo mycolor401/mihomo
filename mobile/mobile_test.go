@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/metacubex/mihomo/common/yaml"
+	"github.com/metacubex/mihomo/constant"
 )
 
 func mustParse(t *testing.T, out []byte) map[string]any {
@@ -179,6 +180,43 @@ func TestBuildConfigStackFallback(t *testing.T) {
 	}
 	if tunOf(t, mustParse(t, out))["stack"] != "mips" {
 		t.Errorf("空 stack 应回退到 mips（CMFA 默认）")
+	}
+}
+
+// TestBuildConfigTunStackAcceptedByKernel 把 buildConfig 生成的 YAML 按内核
+// config.RawTun 的字段类型（constant.TUNStack）反序列化，确认：
+//   - 四种合法栈名都能被内核枚举接受，不再只停留在字符串层面；
+//   - 大小写/空白、空串与未知值会被归一化为默认 mips，而不是触发
+//     TUNStack.UnmarshalText 返回 "invalid tun stack" 让整份配置装载失败。
+func TestBuildConfigTunStackAcceptedByKernel(t *testing.T) {
+	cases := []struct {
+		in   string
+		want constant.TUNStack
+	}{
+		{"mips", constant.TunMips},
+		{"mixed", constant.TunMixed},
+		{"gvisor", constant.TunGvisor},
+		{"system", constant.TunSystem},
+		{" MIPS ", constant.TunMips},
+		{"bogus", constant.TunMips},
+		{"", constant.TunMips},
+	}
+	for _, tc := range cases {
+		out, err := buildConfig([]byte("proxies: []\n"), 42, tc.in, 9000, "", SplitOff, "", "", "")
+		if err != nil {
+			t.Fatalf("stack=%q buildConfig: %v", tc.in, err)
+		}
+		var parsed struct {
+			Tun struct {
+				Stack constant.TUNStack `yaml:"stack"`
+			} `yaml:"tun"`
+		}
+		if err := yaml.Unmarshal(out, &parsed); err != nil {
+			t.Fatalf("stack=%q 内核按 constant.TUNStack 解析失败: %v", tc.in, err)
+		}
+		if parsed.Tun.Stack != tc.want {
+			t.Errorf("stack=%q 生效栈=%v(%d)，期望 %v(%d)", tc.in, parsed.Tun.Stack, int(parsed.Tun.Stack), tc.want, int(tc.want))
+		}
 	}
 }
 

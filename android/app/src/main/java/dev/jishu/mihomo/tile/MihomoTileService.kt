@@ -6,6 +6,7 @@ import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import dev.jishu.mihomo.R
 import dev.jishu.mihomo.ui.MainActivity
 import dev.jishu.mihomo.vpn.MihomoVpnService
 
@@ -54,7 +55,7 @@ class MihomoTileService : TileService() {
         val tile = qsTile ?: return
         val active = MihomoVpnService.active
         tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.label = "Mihomo"
+        tile.label = getString(R.string.tile_label)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = if (active) "已连接" else "未连接"
         }

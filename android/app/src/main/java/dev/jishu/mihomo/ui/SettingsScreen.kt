@@ -109,11 +109,9 @@ fun SettingsScreen(
     var alwaysOn by remember { mutableStateOf(vm.isAlwaysOnVpn()) }
     var blockNoVpn by remember { mutableStateOf(vm.isBlockNoVpn()) }
     var batteryExempt by remember { mutableStateOf(vm.isIgnoringBatteryOptimizations()) }
-    // IPv6 / 测速地址用本地状态持有：vm.allowIpv6 / vm.testUrl 是直读 prefs 的
-    // getter，改完不会自己触发重组，开关会先弹回去、等下一轮轮询才刷新。
-    // 本地状态先行更新、再写 vm，视觉上立刻生效；页面重建时从 vm 重新读。
-    var allowIpv6 by remember { mutableStateOf(vm.allowIpv6) }
-    var testUrl by remember { mutableStateOf(vm.testUrl) }
+    // 所有设置项（TUN 栈 / MTU / 日志级别 / DNS / IPv6 / 测速地址 / 开关）都从
+    // state 读：vm 上的 getter 直读 SharedPreferences 不会触发重组，点了选项
+    // 界面不刷新，看起来就是「压根没用」。state 是 StateFlow，改完立即生效。
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, vm) {
         val observer = LifecycleEventObserver { _, event ->
@@ -168,7 +166,7 @@ fun SettingsScreen(
                         SettingsSwitchRow(
                             title = "自动更新",
                             subtitle = "启动时若超过 6 小时未更新，自动拉取",
-                            checked = vm.autoUpdate,
+                            checked = state.autoUpdate,
                             onCheckedChange = vm::setAutoUpdate,
                         )
                     }
@@ -230,7 +228,7 @@ fun SettingsScreen(
                 SettingsSwitchRow(
                     title = "开机自启",
                     subtitle = "开机后自动连接上次的订阅与节点；首次需先在 App 内授权过 VPN",
-                    checked = vm.autoStart,
+                    checked = state.autoStart,
                     onCheckedChange = vm::setAutoStart,
                 )
                 SettingsDivider()
@@ -316,18 +314,19 @@ fun SettingsScreen(
                             // 一眼就能对上「这一行在改什么」
                             SettingChoiceRow(
                                 title = "TUN 栈",
-                                footer = "默认 Mips（Clash Meta 安卓版同款）；有兼容问题再换 Mixed / System",
+                                footer = "默认 Mips（内核内置的纯 Go IP 栈，也是内核 TUN 默认栈）；" +
+                                    "有兼容问题再换 Mixed / gVisor / System，切换会自动重连生效",
                                 options = listOf(
                                     "mips" to "Mips 推荐",
                                     "mixed" to "Mixed",
                                     "gvisor" to "gVisor",
                                     "system" to "System",
                                 ),
-                                selected = vm.tunStack,
+                                selected = state.tunStack,
                                 onSelect = vm::setTunStack,
                             )
                             SettingsDivider()
-                            MtuRow(vm = vm)
+                            MtuRow(vm = vm, mtu = state.mtu)
                             SettingsDivider()
                             SettingChoiceRow(
                                 title = "日志级别",
@@ -337,33 +336,30 @@ fun SettingsScreen(
                                     3 to "信息",
                                     4 to "调试",
                                 ).map { (v, l) -> v.toString() to l },
-                                selected = vm.logLevel.toString(),
+                                selected = state.logLevel.toString(),
                                 onSelect = { vm.setLogLevel(it.toInt()) },
                             )
                             SettingsDivider()
                             SettingChoiceRow(
                                 title = "DNS",
-                                footer = if (vm.dnsPreset == "doh")
+                                footer = if (state.dnsPreset == "doh")
                                     "走 HTTPS 查询，防 DNS 污染与篡改；首包解析会略慢一点"
                                 else
                                     "国内公共 DNS（明文 53）—— 最快，但在公共网络上可能被篡改",
                                 options = listOf("system" to "明文", "doh" to "DoH 加密"),
-                                selected = vm.dnsPreset,
+                                selected = state.dnsPreset,
                                 onSelect = vm::setDnsPreset,
                             )
                             SettingsDivider()
                             SettingsSwitchRow(
                                 title = "允许 IPv6",
-                                subtitle = if (allowIpv6) {
+                                subtitle = if (state.allowIpv6) {
                                     "已接管 IPv6：TUN 加入 IPv6 地址、::/0 路由与 DNS，内核同步开启。切换会自动重连"
                                 } else {
                                     "默认关（与 Clash Meta 一致）：不接管 IPv6，v6 流量走系统网络。开启后接管全部 IPv6，切换会自动重连"
                                 },
-                                checked = allowIpv6,
-                                onCheckedChange = { enabled ->
-                                    allowIpv6 = enabled
-                                    vm.setAllowIpv6(enabled)
-                                },
+                                checked = state.allowIpv6,
+                                onCheckedChange = vm::setAllowIpv6,
                             )
                             SettingsDivider()
                             SettingChoiceRow(
@@ -371,14 +367,11 @@ fun SettingsScreen(
                                 footer = "默认 gstatic（HTTP 204，免 TLS 握手、延迟更准）。" +
                                     "手动测速立即生效；内核分组自动测速在下次连接时生效",
                                 options = TEST_URL_OPTIONS,
-                                selected = testUrl,
-                                onSelect = { url ->
-                                    testUrl = url
-                                    vm.setTestUrl(url)
-                                },
+                                selected = state.testUrl,
+                                onSelect = vm::setTestUrl,
                             )
                             SettingsDivider()
-                            PortRow(vm = vm)
+                            PortRow(vm = vm, mixedPort = state.mixedPort)
                         }
                     }
                 }
@@ -578,8 +571,9 @@ private fun SettingChoiceRow(
 
 /** MTU：标题 + 副标题，右侧数字输入框 + 应用。 */
 @Composable
-private fun MtuRow(vm: AppViewModel) {
-    var text by rememberSaveable { mutableStateOf(vm.mtu.toString()) }
+private fun MtuRow(vm: AppViewModel, mtu: Int) {
+    // 以传入的 mtu 为 key：恢复推荐配置把 MTU 改回 9000 时输入框跟着重置
+    var text by rememberSaveable(mtu) { mutableStateOf(mtu.toString()) }
     SettingsRow(
         title = "MTU",
         subtitle = "默认 9000，弱网偶发卡顿时可试 1500",
@@ -591,7 +585,7 @@ private fun MtuRow(vm: AppViewModel) {
                     text.toIntOrNull()?.let(vm::setMtu)
                     text = vm.mtu.toString()
                 },
-                applyEnabled = text.toIntOrNull() != null && text.toIntOrNull() != vm.mtu,
+                applyEnabled = text.toIntOrNull() != null && text.toIntOrNull() != mtu,
             )
         },
     )
@@ -599,9 +593,9 @@ private fun MtuRow(vm: AppViewModel) {
 
 /** 混合代理端口。 */
 @Composable
-private fun PortRow(vm: AppViewModel) {
+private fun PortRow(vm: AppViewModel, mixedPort: Int) {
     val scheme = MaterialTheme.colorScheme
-    var text by rememberSaveable { mutableStateOf(vm.mixedPort.toString()) }
+    var text by rememberSaveable(mixedPort) { mutableStateOf(mixedPort.toString()) }
     // 校验失败的提示；成功后清空
     var err by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -625,7 +619,7 @@ private fun PortRow(vm: AppViewModel) {
                             text = vm.mixedPort.toString()
                         }
                     },
-                    applyEnabled = text.toIntOrNull() != null && text.toIntOrNull() != vm.mixedPort,
+                    applyEnabled = text.toIntOrNull() != null && text.toIntOrNull() != mixedPort,
                     isError = err != null,
                 )
             },

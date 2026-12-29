@@ -139,4 +139,18 @@ data class UiState(
     val rules: List<RuleItem> = emptyList(),
     /** 正在测速的节点名：驱动延迟胶囊的进行中动效，空集表示没有在测 */
     val testingNodes: Set<String> = emptySet(),
+
+    // ---- 本地设置项镜像 ----
+    // 这些值存在 SharedPreferences 里，AppViewModel 上的 getter 直读 prefs，
+    // 改了不会触发 Compose 重组 —— 设置页点选后高亮停在旧选项、看起来「点了没反应」。
+    // 统一镜像进 UiState，所有设置页只读 state，点一下立即刷新。
+    val tunStack: String = "mips",
+    val mtu: Int = 9000,
+    val logLevel: Int = 3,
+    val dnsPreset: String = "system",
+    val mixedPort: Int = 7890,
+    val allowIpv6: Boolean = false,
+    val testUrl: String = "http://www.gstatic.com/generate_204",
+    val autoUpdate: Boolean = true,
+    val autoStart: Boolean = false,
 )

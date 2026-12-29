@@ -8,10 +8,16 @@ class Prefs(context: Context) {
 
     private val sp = context.applicationContext.getSharedPreferences("mihomo_prefs", Context.MODE_PRIVATE)
 
-    /** TUN 栈。默认 mips（ClashMetaForAndroid tunStackMode 默认、内核 TUN 默认栈）。 */
+    /**
+     * TUN 栈。默认 mips（内核内置的纯 Go IP 栈，也是内核 TUN 的默认栈）。
+     *
+     * 读和写都过一遍 normalizeTunStack：旧版本 / 损坏数据可能留下空串或
+     * 不认识的字符串，原样写进内核配置会被 TUNStack.UnmarshalText 判成
+     * "invalid tun stack"，整份配置装载失败，界面表现为「连上就断 / 没网」。
+     */
     var tunStack: String
-        get() = sp.getString(KEY_STACK, "mips") ?: "mips"
-        set(value) = sp.edit().putString(KEY_STACK, value).apply()
+        get() = normalizeTunStack(sp.getString(KEY_STACK, null))
+        set(value) = sp.edit().putString(KEY_STACK, normalizeTunStack(value)).apply()
 
     /** DNS 预设："system"（默认，国内公共 DNS 明文）/ "doh"（国内 DoH 加密） */
     var dnsPreset: String
@@ -129,6 +135,15 @@ class Prefs(context: Context) {
     }
 
     companion object {
+        /** 内核 TUNStack.UnmarshalText 接受的四个值（小写）。 */
+        private val TUN_STACKS = setOf("mips", "mixed", "gvisor", "system")
+
+        /** TUN 栈取值归一化：大小写 / 空白容错，空值或无法识别的值一律回落默认 mips。 */
+        fun normalizeTunStack(value: String?): String {
+            val v = value?.trim()?.lowercase().orEmpty()
+            return if (v in TUN_STACKS) v else "mips"
+        }
+
         private const val KEY_STACK = "tun_stack"
         private const val KEY_MTU = "mtu"
         private const val KEY_MODE = "mode"

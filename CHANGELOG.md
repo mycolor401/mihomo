@@ -4,6 +4,28 @@
 「这一版的变化」位置（占位标记是 `.github/release-template.md` 里的 `<!-- CHANGELOG -->`）。
 标题可写 tag 全名（`## v2.0.9-android`），也可写简写（`## 2.0.9`）。
 
+## v2.0.31-android
+- **修 TUN 栈（Mips）等设置「点了像没生效」**
+  - 设置页的 TUN 栈 / 日志级别 / DNS / IPv6 / 测速地址 / 自动更新 / 开机自启改为从
+    `UiState` 读取：此前直读 SharedPreferences 的 getter，选择后界面不重组，高亮停在旧项，
+    看起来就是「切了 Mips 没用」；设置值本身也确实写进了偏好，只是界面没反映、其余地方读的又是旧值
+  - 建网过程中（starting）改设置不再被 `reloadWithoutTun()` 静默丢弃：记一笔待重载，
+    隧道起来后自动补一次重载
+  - 切换 TUN 栈 / MTU / DNS / 模式 / 分流等统一走 `reloadEngine()`：已连接则重启内核，
+    未连接则无 TUN 重载，建网中则等建网完成后消费
+- **内核侧 TUN 栈装配兜底与回归测试**
+  - `mobile/mobile.go` 新增 `normalizeStack`：空串 / 拼错 / 带空格统一归一为
+    mips / mixed / gvisor / system，避免非法值让 `TUNStack.UnmarshalText` 报
+    `invalid tun stack` 导致整份配置装载失败
+  - 装载日志打印 TUN stack requested / effective，便于确认实际生效栈
+  - 新增 `TestBuildConfigTunStackAcceptedByKernel`：把 buildConfig 输出按内核
+    `TUNStack` 类型解析，验证 mips / mixed / gvisor / system / 大小写 / 非法值都落到预期枚举
+- **其他修复**
+  - 首页「已运行」时钟 `now` 补回 `remember`，不再每次重组重置
+  - 日志级别切换后按新级别重新订阅 `/logs`，不再沿用旧级别过滤
+  - 快捷设置磁贴标签改用应用名「穿云」（原来写死 Mihomo）
+  - 「恢复推荐配置」注释与 TUN 栈说明文案修正（Mips 是内核内置纯 Go 栈、也是内核默认栈）
+
 ## v2.0.30-android
 - **修「某些 App 没网」与规则/DNS 破坏**
   - 合并订阅自带 fake-ip-filter（不再覆盖），扩充默认豁免：局域网/localhost/NTP/

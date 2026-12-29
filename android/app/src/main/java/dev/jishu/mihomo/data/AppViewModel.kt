@@ -72,6 +72,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             mode = prefs.mode,
             splitMode = prefs.splitMode,
             splitPackages = prefs.splitPackages,
+            tunStack = prefs.tunStack,
+            mtu = prefs.mtu,
+            logLevel = prefs.logLevel,
+            dnsPreset = prefs.dnsPreset,
+            mixedPort = prefs.mixedPort,
+            allowIpv6 = prefs.allowIpv6,
+            testUrl = prefs.testUrl,
+            autoUpdate = prefs.autoUpdate,
+            autoStart = prefs.autoStart,
         )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -128,6 +137,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 且消费必须「抢到才算」——轮询和手动刷新可能并发进来。
      */
     private val geoReloadPending = AtomicBoolean(false)
+
+    /**
+     * 隧道建立期间用户改了引擎设置（TUN 栈 / MTU / DNS / IPv6 / 混合端口）时的待重载标记。
+     * 建网中写无 TUN 配置会把刚建好的隧道覆盖掉，所以只能先记下，
+     * 等这一轮建网结束由轮询消费（隧道起来了就重启一次，失败/断开就重载无 TUN）。
+     */
+    private val reloadPending = AtomicBoolean(false)
 
     /** 上一轮轮询看到的隧道状态，用来捕捉「刚连上」这个边沿。 */
     private val lastVpnUp = AtomicBoolean(false)
@@ -381,6 +397,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setAutoStart(enabled: Boolean) {
         prefs.autoStart = enabled
+        _state.update { it.copy(autoStart = enabled) }
     }
 
     /* ---------- 出口 IP ---------- */
@@ -464,12 +481,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 取消整段（包括退避中的 delay），不会对着已停的内核空转重连。
      */
     private suspend fun logLoop() {
-        state.map { it.coreUp }.distinctUntilChanged().collectLatest { up ->
+        // 订阅 key 带上日志级别：/logs 的 level 只在 WebSocket 建立时生效一次，
+        // 改了级别不重新订阅的话，日志流仍然按旧级别过滤（选「调试」也看不到 debug）。
+        state.map { it.coreUp to LOG_LEVEL_NAMES.getOrElse(it.logLevel) { "info" } }
+            .distinctUntilChanged()
+            .collectLatest { (up, level) ->
             if (!up) return@collectLatest
             var attempt = 0
             while (currentCoroutineContext().isActive) {
                 try {
-                    api().logs(prefs.logLevelApi).collect { line ->
+                    api().logs(level).collect { line ->
                         // 能收到日志说明这条流是活的，退避层级归零：
                         // 下次断流从 1 秒重新开始，而不是接着上次的 10 秒
                         attempt = 0
@@ -515,9 +536,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         //
         // 改成「写 prefs + 重新装载内核」：Core.load 已带 mode 参数并强制覆盖配置，
         // 这条路径是验证过能生效的（和启动时装载同一条）。
-        viewModelScope.launch {
-            if (MihomoVpnService.active) restart() else reloadWithoutTun()
-        }
+        reloadEngine()
     }
 
     /* ---------- 测速 ---------- */
@@ -651,6 +670,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setAutoUpdate(enabled: Boolean) {
         prefs.autoUpdate = enabled
+        _state.update { it.copy(autoUpdate = enabled) }
     }
 
     fun activateProfile(id: String) {
@@ -677,7 +697,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.activeProfileId = id
         _activeProfileId.value = id
 
-        if (MihomoVpnService.active) restart() else reloadWithoutTun()
+        // 正在建隧道时不能写无 TUN 配置（会把刚建的隧道覆盖掉），记待重载
+        when {
+            MihomoVpnService.active -> restart()
+            MihomoVpnService.starting -> reloadPending.set(true)
+            else -> reloadWithoutTun()
+        }
         refresh(forceProxies = true)
 
         _state.update { s ->
@@ -762,6 +787,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch { ensureGeoData() }
         }
         consumeGeoReloadPending(vpnUp)
+        consumeTunnelReloadPending(vpnUp)
+    }
+
+    /**
+     * 消费隧道建立期间记下的设置待重载（换栈 / 改 MTU / 换 DNS 等）。
+     *
+     * 以前建网期间点设置：写进了 prefs，但 reloadWithoutTun 被 starting 挡住直接返回，
+     * 正在建的隧道仍用旧参数，之后也不会自己再重载 —— 用户看到的就是「改了没用」。
+     * 现在记一笔，等隧道起来重启一次让新参数生效；建网失败则重载无 TUN 配置。
+     */
+    private suspend fun consumeTunnelReloadPending(vpnUp: Boolean) {
+        if (!reloadPending.get()) return
+        when {
+            vpnUp -> {
+                if (!reloadPending.compareAndSet(true, false)) return
+                if (!MihomoVpnService.active) {
+                    reloadPending.set(true)
+                    return
+                }
+                Log.i(TAG, "隧道已建立，消费设置待重载：重启隧道让新参数生效")
+                runCatching { restart() }
+            }
+            MihomoVpnService.starting -> Unit
+            else -> {
+                if (!reloadPending.compareAndSet(true, false)) return
+                Log.i(TAG, "隧道未起来，消费设置待重载：重载无 TUN 配置")
+                if (!reloadWithoutTun()) reloadPending.set(true)
+            }
+        }
     }
 
     /**
@@ -926,17 +980,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * 本地引擎设置改动后让内核重新装载。
+     *
+     * - 隧道已连接：重启隧道让新参数（TUN 栈 / MTU / DNS…）生效；
+     * - 正在建隧道：不打断（建网中写无 TUN 配置会把隧道覆盖掉），
+     *   记一笔待重载，等这一轮建网结束由轮询消费；
+     * - 未连接：重载无 TUN 内核配置。
+     */
+    private fun reloadEngine() {
+        if (MihomoVpnService.active) {
+            restart()
+            return
+        }
+        if (MihomoVpnService.starting) {
+            reloadPending.set(true)
+            Log.i(TAG, "隧道正在建立，设置改动记为待重载")
+            return
+        }
+        viewModelScope.launch { reloadWithoutTun() }
+    }
+
     fun setTunStack(stack: String) {
-        if (prefs.tunStack == stack) return
-        prefs.tunStack = stack
-        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+        val value = Prefs.normalizeTunStack(stack)
+        val changed = prefs.tunStack != value
+        if (changed) prefs.tunStack = value
+        // 不管变没变都同步进状态：界面高亮永远跟着实际生效值走
+        _state.update { it.copy(tunStack = value) }
+        if (!changed) return
+        Log.i(TAG, "TUN 栈切换为 $value")
+        reloadEngine()
     }
 
     fun setMtu(value: Int) {
         if (value !in 1280..16000) return
-        if (prefs.mtu == value) return
-        prefs.mtu = value
-        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+        val changed = prefs.mtu != value
+        if (changed) prefs.mtu = value
+        _state.update { it.copy(mtu = value) }
+        if (changed) reloadEngine()
     }
 
     /**
@@ -947,10 +1028,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun setDnsPreset(preset: String) {
         val value = if (preset == "doh") "doh" else "system"
-        if (prefs.dnsPreset == value) return
-        prefs.dnsPreset = value
-        Core.setDnsPreset(value)
-        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+        val changed = prefs.dnsPreset != value
+        if (changed) {
+            prefs.dnsPreset = value
+            Core.setDnsPreset(value)
+        }
+        _state.update { it.copy(dnsPreset = value) }
+        if (changed) reloadEngine()
     }
 
     /**
@@ -962,10 +1046,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun setMixedPort(port: Int): Boolean {
         if (port !in 1024..65535) return false
-        if (prefs.mixedPort == port) return true
-        prefs.mixedPort = port
-        Core.setMixedPort(port)
-        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+        val changed = prefs.mixedPort != port
+        if (changed) {
+            prefs.mixedPort = port
+            Core.setMixedPort(port)
+        }
+        _state.update { it.copy(mixedPort = port) }
+        if (changed) reloadEngine()
         return true
     }
 
@@ -976,10 +1063,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * DNS 预设一样走「写 prefs + 自动重连/重载」，不让用户自己记得重连。
      */
     fun setAllowIpv6(enabled: Boolean) {
-        if (prefs.allowIpv6 == enabled) return
-        prefs.allowIpv6 = enabled
-        Core.setAllowIpv6(enabled)
-        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+        val changed = prefs.allowIpv6 != enabled
+        if (changed) {
+            prefs.allowIpv6 = enabled
+            Core.setAllowIpv6(enabled)
+        }
+        _state.update { it.copy(allowIpv6 = enabled) }
+        if (changed) reloadEngine()
     }
 
     /**
@@ -991,15 +1081,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun setTestUrl(url: String) {
         if (TEST_URL_OPTIONS.none { it.first == url }) return
-        if (prefs.testUrl == url) return
-        prefs.testUrl = url
-        Core.setTestUrl(url)
+        if (prefs.testUrl != url) {
+            prefs.testUrl = url
+            Core.setTestUrl(url)
+        }
+        _state.update { it.copy(testUrl = url) }
     }
 
     fun setLogLevel(level: Int) {
         prefs.logLevel = level
         prefs.logLevelApi = LOG_LEVEL_NAMES.getOrElse(level) { "info" }
         Core.setLogLevel(level)
+        // 同时驱动 logLoop 以新级别重新订阅 /logs
+        _state.update { it.copy(logLevel = level) }
     }
 
     /* ---------- 按应用分流 ---------- */
@@ -1029,7 +1123,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+        reloadEngine()
     }
 
     /* ---------- 一键自动配置 ---------- */
@@ -1038,7 +1132,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 一键把参数调到推荐值。
      *
      * 默认值是根据常见机型和机场订阅踩过的坑定的：
-     *  - TUN 栈 mixed：gvisor 兼容性最好，system 在部分厂商内核上会崩
+     *  - TUN 栈 mips：内核内置纯 Go IP 栈（内核 TUN 默认栈），不用 gvisor 那套大内存实现
      *  - MTU 9000：减少分片开销，sing-tun 内部会自己处理
      *  - 日志 info：debug 会拖慢轮询
      *  - 分流保持用户当前选择（不动他勾好的应用），只在未设置时给 off
@@ -1055,12 +1149,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update {
             it.copy(
+                tunStack = "mips",
+                mtu = 9000,
+                logLevel = 3,
+                splitMode = prefs.splitMode,
                 importHint = "已应用推荐配置：Mips 栈 · MTU 9000 · 日志信息级" +
                     if (prefs.splitMode != "off") " · 保留当前分流设置" else "",
             )
         }
 
-        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+        reloadEngine()
     }
 
     /* ---------- 开关 ---------- */
@@ -1078,6 +1176,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             MihomoVpnService.stop(ctx)
             return true
         }
+        // 用户主动连接：之前建网期间记下的待重载由新隧道直接读 prefs 生效，清掉即可
+        reloadPending.set(false)
         if (_state.value.connecting) {
             // 正在连接中被再次点击 = 取消
             cancelConnecting()

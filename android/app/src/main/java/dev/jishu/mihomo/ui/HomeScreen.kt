@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -247,7 +248,9 @@ private fun StatusCard(
     // 自己走一个秒级时钟：已运行时长用 System.currentTimeMillis() 现算，
     // 但 Composable 只在重组时重算 —— 轮询在 state 无变化时短路，不会重组，
     // 于是时长会「卡住」。这里每秒推进一次 now，强制这一行重新计算。
-    var now by mutableLongStateOf(System.currentTimeMillis())
+    // 必须 remember：不 remember 的话每次重组都新建一个 State 对象，
+    // 下面的计时光标写进的是被丢弃的旧对象，界面永远停在初始那一秒。
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(running, startedAt) {
         while (running && startedAt > 0) {
             delay(1000L)
