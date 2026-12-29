@@ -8,10 +8,9 @@ import androidx.lifecycle.viewModelScope
 import dev.jishu.mihomo.core.Core
 import dev.jishu.mihomo.core.PortPicker
 import dev.jishu.mihomo.vpn.MihomoVpnService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,6 +100,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 内核混合代理端口（默认 7890，可改以避免和 FlClash 等抢端口） */
     val mixedPort: Int get() = prefs.mixedPort
+
+    /** 是否接管 IPv6（默认关，对齐 Clash Meta） */
+    val allowIpv6: Boolean get() = prefs.allowIpv6
+
+    /** 测速地址（默认 gstatic HTTP 204，选项见 TEST_URL_OPTIONS） */
+    val testUrl: String get() = prefs.testUrl
 
     /** 当前安装的应用版本名（如 2.0.13），设置页展示用。 */
     val appVersion: String get() = currentVersionName()
@@ -201,7 +206,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val port = pickPort()
             val config = store.ensureRuntimeConfig()
             Core.init(MihomoVpnService.homeDirOf(getApplication()))
-            Core.loadWithDns(
+            Core.loadConfigured(
                 config.absolutePath, 0,
                 prefs.tunStack, prefs.mtu, prefs.secret,
                 prefs.splitMode, prefs.splitPackages,
@@ -209,6 +214,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 prefs.mode,
                 prefs.dnsPreset,
                 prefs.mixedPort,
+                prefs.allowIpv6,
+                prefs.testUrl,
             )
             _state.update { it.copy(coreError = null) }
         } catch (t: Throwable) {
@@ -234,7 +241,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val port = pickPort()
             val config = store.ensureRuntimeConfig()
             Core.init(MihomoVpnService.homeDirOf(getApplication()))
-            Core.loadWithDns(
+            Core.loadConfigured(
                 config.absolutePath, 0,
                 prefs.tunStack, prefs.mtu, prefs.secret,
                 prefs.splitMode, prefs.splitPackages,
@@ -242,6 +249,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 prefs.mode,
                 prefs.dnsPreset,
                 prefs.mixedPort,
+                prefs.allowIpv6,
+                prefs.testUrl,
             )
             _state.update { it.copy(coreError = null) }
         } catch (t: Throwable) {
@@ -445,13 +454,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /* ---------- 日志 ---------- */
 
+    /**
+     * 日志流订阅 + 断流退避重连。
+     *
+     * 之前只靠 coreUp 边沿触发：内核还活着但 WebSocket 断了（内核重载换端口、
+     * 连接被掐）时 flow 直接结束，collectLatest 不会自己再来一轮，
+     * 日志面板就此静默停更、直到内核下次重启。现在 flow 结束/抛错后
+     * 按 1→2→5→10 秒退避重订阅；coreUp 翻 false 时 collectLatest
+     * 取消整段（包括退避中的 delay），不会对着已停的内核空转重连。
+     */
     private suspend fun logLoop() {
         state.map { it.coreUp }.distinctUntilChanged().collectLatest { up ->
             if (!up) return@collectLatest
-            api().logs(prefs.logLevelApi).collect { line ->
-                _logs.update { list ->
-                    if (list.size >= MAX_LOGS) (listOf(line) + list.take(MAX_LOGS - 1)) else (listOf(line) + list)
+            var attempt = 0
+            while (currentCoroutineContext().isActive) {
+                try {
+                    api().logs(prefs.logLevelApi).collect { line ->
+                        // 能收到日志说明这条流是活的，退避层级归零：
+                        // 下次断流从 1 秒重新开始，而不是接着上次的 10 秒
+                        attempt = 0
+                        _logs.update { list ->
+                            if (list.size >= MAX_LOGS) (listOf(line) + list.take(MAX_LOGS - 1)) else (listOf(line) + list)
+                        }
+                    }
+                } catch (t: CancellationException) {
+                    throw t
+                } catch (t: Throwable) {
+                    Log.w(TAG, "日志流异常，退避后重连", t)
                 }
+                // flow 正常结束也走到这里：coreUp 仍为 true 就重订阅。
+                // api() 每轮重取，内核重载换了控制端口也能跟上
+                delay(logReconnectDelayMs(attempt))
+                attempt++
             }
         }
     }
@@ -491,12 +525,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun testGroup(group: ProxyGroup) {
         viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(busy = true) }
-            group.items
-                .filterNot { it.type in NO_DELAY_TYPES || it.type in GROUP_TYPES }
-                .map { item -> async { pingNode(item.name) } }
-                .awaitAll()
-            refresh(forceProxies = true)
-            _state.update { it.copy(busy = false) }
+            try {
+                // Semaphore 限流（见 mapConcurrentLimited）：之前是无限制 async，
+                // 一个大分组能同时向内核打几十个 /delay，延迟被自造拥塞污染
+                group.items
+                    .filterNot { it.type in NO_DELAY_TYPES || it.type in GROUP_TYPES }
+                    .mapConcurrentLimited(TEST_CONCURRENCY) { item -> pingNode(item.name) }
+                refresh(forceProxies = true)
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
         }
     }
 
@@ -509,11 +547,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (nodes.isEmpty()) return@launch
 
             _state.update { it.copy(busy = true) }
-            nodes.chunked(TEST_CONCURRENCY).forEach { chunk ->
-                chunk.map { item -> async { pingNode(item.name) } }.awaitAll()
+            try {
+                // 与 testGroup 同一套限流。之前 chunked 分批是「一批全等最慢的
+                // 那个才发下一批」，Semaphore 是有空位就补发，总时长更短
+                nodes.mapConcurrentLimited(TEST_CONCURRENCY) { item -> pingNode(item.name) }
+                refresh(forceProxies = true)
+            } finally {
+                _state.update { it.copy(busy = false) }
             }
-            refresh(forceProxies = true)
-            _state.update { it.copy(busy = false) }
         }
     }
 
@@ -530,9 +571,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    private suspend fun pingNode(name: String) = withContext(Dispatchers.IO) {
-        api().call("/proxies/${urlPathEncode(name)}/delay?timeout=4000&url=${urlPathEncode(TEST_URL)}")
-        Unit
+
+    /**
+     * 测单个节点延迟，返回毫秒；null = 本次失败（超时 / 不通 / 接口无响应）。
+     *
+     * 超时统一 5000ms、地址用 prefs.testUrl（高级设置可选，默认 gstatic
+     * HTTP 204）。结果本身不直接写 UI：内核会把这次测速记进节点 history，
+     * 随后 refresh 拉 /proxies 时由 delayState 推导展示状态（失败保留
+     * 上次有效值并标超时）。返回值留给调用方区分成败，别把失败当 0ms。
+     */
+    private suspend fun pingNode(name: String): Int? = withContext(Dispatchers.IO) {
+        val result = api().call(
+            "/proxies/${urlPathEncode(name)}/delay" +
+                "?timeout=$TEST_TIMEOUT_MS&url=${urlPathEncode(prefs.testUrl)}",
+        )
+        parseDelayResponse(result)
     }
 
     /* ---------- 连接 ---------- */
@@ -916,6 +969,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    /**
+     * 切换是否接管 IPv6。
+     *
+     * TUN 的 v6 地址/路由/DNS 与内核 dns.ipv6 必须同步开关，所以和
+     * DNS 预设一样走「写 prefs + 自动重连/重载」，不让用户自己记得重连。
+     */
+    fun setAllowIpv6(enabled: Boolean) {
+        if (prefs.allowIpv6 == enabled) return
+        prefs.allowIpv6 = enabled
+        Core.setAllowIpv6(enabled)
+        if (MihomoVpnService.active) restart() else viewModelScope.launch { reloadWithoutTun() }
+    }
+
+    /**
+     * 切换测速地址。只认 TEST_URL_OPTIONS 里的值。
+     *
+     * 不自动重连：手动测速直接读 prefs 立即生效；内核分组自动测速
+     * 在下次连接/重载时由 loadConfigured 传进去。为一个测速地址
+     * 把正在用的隧道断开重连，代价大于收益（设置页文案已说明）。
+     */
+    fun setTestUrl(url: String) {
+        if (TEST_URL_OPTIONS.none { it.first == url }) return
+        if (prefs.testUrl == url) return
+        prefs.testUrl = url
+        Core.setTestUrl(url)
+    }
+
     fun setLogLevel(level: Int) {
         prefs.logLevel = level
         prefs.logLevelApi = LOG_LEVEL_NAMES.getOrElse(level) { "info" }
@@ -1083,11 +1163,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val ALWAYS_ON_VPN_LOCKDOWN = "always_on_vpn_lockdown"
         private const val PROXY_EVERY = 3
         private const val MAX_LOGS = 200
-        private const val TEST_CONCURRENCY = 8
+        /** 测速并发上限：再大就把内核拨号队列顶满，量出的延迟失真 */
+        private const val TEST_CONCURRENCY = 6
         private const val CONNECT_TIMEOUT = 15_000L
         private const val CORE_BOOT_TIMEOUT = 20_000L
         private const val DEFAULT_PORT = 19090
-        private const val TEST_URL = "https://www.gstatic.com/generate_204"
+        /** 单节点测速超时，与内核分组测速统一 5 秒 */
+        private const val TEST_TIMEOUT_MS = 5000
         private const val AUTO_UPDATE_INTERVAL = 6 * 60 * 60 * 1000L
 
         private val NO_DELAY_TYPES = setOf("Direct", "Reject", "Compatible", "Pass")

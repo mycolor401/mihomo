@@ -4,6 +4,23 @@
 「这一版的变化」位置（占位标记是 `.github/release-template.md` 里的 `<!-- CHANGELOG -->`）。
 标题可写 tag 全名（`## v2.0.9-android`），也可写简写（`## 2.0.9`）。
 
+## v2.0.30-android
+- **修「某些 App 没网」与规则/DNS 破坏**
+  - 合并订阅自带 fake-ip-filter（不再覆盖），扩充默认豁免：局域网/localhost/NTP/
+    msftncsi/Android 及国产 ROM 连通性检测/STUN/企业微信；合并前过滤缺失
+    geosite:/rule-set: 条目并校验域名合法性，避免配置装载失败
+  - 保留国内 proxy-server-nameserver 与国内/加密 nameserver-policy；
+    filterDomestic 识别国内 DoH/DoT（阿里/腾讯等）
+  - 新增「允许 IPv6」开关（默认关，对齐 Clash Meta；打开同步接管 IPv6）
+- **修机场测速不准**
+  - 开启 unified-delay；测速统一 HTTP 204 + 5000ms 超时，地址可在高级设置选
+  - 批量测速并发限流（6）；延迟区分未测/超时/有效，偶发失败不覆盖有效延迟
+- **修运行日志 40 秒断流**：去掉 WebSocket ping（内核不回 PONG），断流退避重连
+- **后台保活/换网/健康检查**
+  - Go 内存上限与 TrimMemory 归还、stopWithTask=false、通知类别修正
+  - 换网只监听默认网络变化，不再因第二张网络误重建
+  - 健康检查直连模式跳过探测、HEAD 改 GET、重建失败退避重试不自杀
+
 ## v2.0.26-android
 - **界面整体重做：玻璃面板 + iOS inset-grouped 分组列表**
   - 新增 `GlassUI.kt`：玻璃面板（上亮下暗渐变 + 受光侧描边）、组标题 / 组尾说明、

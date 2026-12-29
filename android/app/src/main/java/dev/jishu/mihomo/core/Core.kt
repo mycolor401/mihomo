@@ -86,13 +86,15 @@ object Core {
     }
 
     /**
-     * 带 DNS 预设的装载。
+     * 带装配期设置的装载（DNS 预设 / 混合端口 / IPv6 / 测速地址）。
      *
-     * 预设必须在 Go.load 之前设进内核 —— 它只在配置装配阶段读一次。
+     * 这些设置必须在 Go.load 之前设进内核 —— 它们只在配置装配阶段读一次。
      * 单独开这个重载而不是给 load() 加参数：这样 4 个调用点各自决定，
-     * 不用把 preset 一路从 Prefs 传到 Service。
+     * 不用把一串设置一路从 Prefs 传到 Service。
+     * 每个调用点都必须把四项传全：漏传一项，内核就会沿用上一次装载的旧值，
+     * 表现为「设置改了但没生效」且极难排查。
      */
-    fun loadWithDns(
+    fun loadConfigured(
         configPath: String,
         tunFd: Int,
         stack: String,
@@ -104,9 +106,13 @@ object Core {
         mode: String,
         dnsPreset: String,
         mixedPort: Int,
+        allowIpv6: Boolean,
+        testUrl: String,
     ) {
         setDnsPreset(dnsPreset)
         setMixedPort(mixedPort)
+        setAllowIpv6(allowIpv6)
+        setTestUrl(testUrl)
         load(configPath, tunFd, stack, mtu, secret, splitMode, packages, controller, mode)
     }
 
@@ -146,6 +152,41 @@ object Core {
      */
     fun setMixedPort(port: Int) {
         runCatching { Go.setMixedPort(port) }
+    }
+
+    /**
+     * 是否接管 IPv6（内核 dns.ipv6 / TUN v6）。
+     *
+     * 默认 false，对齐 ClashMetaForAndroid 的 allowIpv6 默认关。
+     * 同 setDnsPreset：只在配置装配阶段读一次，必须在 load 之前调用；
+     * 且必须和 VpnService.buildTun 的 v6 地址/路由/DNS 同步开关，
+     * 两边不一致（TUN 收 v6、内核不解析 AAAA）正是之前国内 App 卡小流量的根源。
+     */
+    fun setAllowIpv6(allow: Boolean) {
+        runCatching { Go.setAllowIpv6(allow) }
+    }
+
+    /**
+     * 内核分组自动测速（url-test / fallback 健康检查）用的地址。
+     *
+     * 同 setDnsPreset：装配阶段读一次，改完要重连/重载才对内核分组生效；
+     * 手动测速走 REST /delay 时由 AppViewModel 直接传 prefs 值，立即生效。
+     * gomobile 绑定名只小写首字母：Go 侧 SetTestURL -> setTestURL。
+     */
+    fun setTestUrl(url: String) {
+        runCatching { Go.setTestURL(url) }
+    }
+
+    /**
+     * 系统内存吃紧时让 Go 运行时主动归还内存（GC + 释放空闲堆）。
+     *
+     * 由 MihomoVpnService.onTrimMemory / onLowMemory 触发（带去抖）：
+     * Go 堆在国产 ROM 的后台回收里是显眼的大户，主动缩一圈能降低
+     * 前台服务进程被 LMK 直接杀掉、隧道无声断开的概率。
+     */
+    fun trimMemory() {
+        runCatching { Go.trimMemory() }
+            .onFailure { Log.w(TAG, "trimMemory failed", it) }
     }
 
     /** 返回 null 表示配置合法，否则返回错误文本。 */

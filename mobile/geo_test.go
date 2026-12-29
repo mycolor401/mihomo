@@ -708,3 +708,110 @@ func TestTestConfigDegradesGeo(t *testing.T) {
 		t.Errorf("缺 geo 数据时 TestConfig 应降级通过，实际 %v", err)
 	}
 }
+
+/* ---------- fake-ip-filter / nameserver-policy 的 geo 可用性 ---------- */
+
+// GeoSite.dat 存在且可解析时，sanitizeDNS 合并的 geosite: fake-ip
+// 条目与 geosite:cn nameserver-policy 应保留（混合分类只留国内部分）；
+// 缺失时过滤的用例见 mobile_test.go 的 TestBuildConfigFakeIPFilterMerge。
+func TestBuildConfigFakeIPAndPolicyKeepGeoSiteWhenPresent(t *testing.T) {
+	dir := withGeoHome(t)
+	writeValidGeoSite(t, dir)
+	raw := []byte("" +
+		"dns:\n" +
+		"  enable: true\n  enhanced-mode: fake-ip\n  nameserver: [223.5.5.5]\n" +
+		"  fake-ip-filter: ['geosite:cn', 'custom.example.com']\n" +
+		"  nameserver-policy:\n" +
+		"    'geosite:cn,private,google': ['223.5.5.5']\n" +
+		"    'geosite:google': ['223.5.5.5']\n")
+	out, err := buildConfig(raw, 9, "system", 1500, "", SplitOff, "", "", "")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("输出不是合法 YAML: %v", err)
+	}
+	dns := doc["dns"].(map[string]any)
+	filter := stringListOf(t, dns["fake-ip-filter"])
+	if !containsStr(filter, "geosite:cn") || !containsStr(filter, "custom.example.com") {
+		t.Errorf("GeoSite 可用时 geosite: 条目应保留，实际 %v", filter)
+	}
+	policy, _ := dns["nameserver-policy"].(map[string]any)
+	if _, ok := policy["geosite:cn,private"]; !ok {
+		t.Errorf("geosite:cn,private,google 应重写保留国内分类，实际 %v", policy)
+	}
+	if _, ok := policy["geosite:google"]; ok {
+		t.Errorf("geosite:google policy 非国内分类应丢弃，实际 %v", policy)
+	}
+}
+
+// tunFd=0 时 dns 不被 sanitizeDNS 替换：fake-ip-filter /
+// nameserver-policy / sniffer 中引用未定义 rule-provider 的
+// rule-set: 条目必须过滤（与 geo 数据是否齐全无关），非法域名
+// fake-ip 条目一并剥，rule 模式的 RULE-SET 引用同样查。
+func TestStripGeoRulesRuleSetMissing(t *testing.T) {
+	withGeoHome(t)
+	doc := map[string]any{
+		"rules": []any{"MATCH,DIRECT"},
+		"rule-providers": map[string]any{
+			"present": map[string]any{"type": "http", "behavior": "domain"},
+		},
+		"sniffer": map[string]any{
+			"force-domain": []any{"rule-set:present", "rule-set:missing", "+.example.com"},
+		},
+		"dns": map[string]any{
+			"enable": true,
+			"nameserver-policy": map[string]any{
+				"rule-set:present,missing": []any{"223.5.5.5"},
+				"rule-set:missing":         []any{"223.5.5.5"},
+				"+.example.cn":             []any{"223.5.5.5"},
+			},
+			"fake-ip-filter": []any{
+				"rule-set:missing",
+				"rule-set:present",
+				"invalid..domain",
+				"*.lan",
+			},
+		},
+	}
+	stripGeoRules(doc)
+
+	force := doc["sniffer"].(map[string]any)["force-domain"].([]any)
+	if len(force) != 2 || force[0] != "rule-set:present" || force[1] != "+.example.com" {
+		t.Errorf("sniffer force-domain 未定义 rule-set 应剥离，实际 %v", force)
+	}
+	dns := doc["dns"].(map[string]any)
+	policy := dns["nameserver-policy"].(map[string]any)
+	if _, ok := policy["rule-set:present"]; !ok {
+		t.Errorf("nameserver-policy 混合 rule-set 应重写保留已定义部分，实际 %v", policy)
+	}
+	if _, ok := policy["rule-set:missing"]; ok {
+		t.Errorf("nameserver-policy 未定义 rule-set 应移除，实际 %v", policy)
+	}
+	if _, ok := policy["+.example.cn"]; !ok {
+		t.Errorf("nameserver-policy 普通 key 被误删，实际 %v", policy)
+	}
+	filter := dns["fake-ip-filter"].([]any)
+	if len(filter) != 2 || filter[0] != "rule-set:present" || filter[1] != "*.lan" {
+		t.Errorf("fake-ip-filter 未定义 rule-set/非法域名应剥离，实际 %v", filter)
+	}
+
+	// rule 模式：RULE-SET 引用未定义 provider 同样剥，GEOSITE 缺数据剥。
+	doc2 := map[string]any{
+		"rules": []any{"MATCH,DIRECT"},
+		"dns": map[string]any{
+			"fake-ip-filter-mode": "rule",
+			"fake-ip-filter": []any{
+				"RULE-SET,missing,real-ip",
+				"GEOSITE,cn,real-ip",
+				"DOMAIN-SUFFIX,example.com,real-ip",
+			},
+		},
+	}
+	stripGeoRules(doc2)
+	filter2 := doc2["dns"].(map[string]any)["fake-ip-filter"].([]any)
+	if len(filter2) != 1 || filter2[0] != "DOMAIN-SUFFIX,example.com,real-ip" {
+		t.Errorf("rule 模式 fake-ip-filter 应只剩普通规则，实际 %v", filter2)
+	}
+}

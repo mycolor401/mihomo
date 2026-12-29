@@ -47,10 +47,14 @@
             android:theme="@style/Theme.Mihomo.Scan"
             tools:replace="android:theme,screenOrientation" />
 
+        <!-- stopWithTask=false：从最近任务划掉 App 不停 VPN 服务。
+             默认 true 时划掉卡片会把隧道一起带走，用户只是想清后台、
+             不是想断网；断开只认 App 内开关 / 通知栏按钮 / 磁贴。 -->
         <service
             android:name=".vpn.MihomoVpnService"
             android:exported="false"
             android:permission="android.permission.BIND_VPN_SERVICE"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse">
             <intent-filter>
                 <action android:name="android.net.VpnService" />

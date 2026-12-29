@@ -22,3 +22,20 @@ fun autoRebuildDelayMs(rebuildsDone: Int): Long = when {
     rebuildsDone == 3 -> 12 * 60_000L
     else -> 30 * 60_000L
 }
+
+/**
+ * 日志 WebSocket 断流后的重连等待：1 → 2 → 5 → 10 秒封顶。
+ *
+ * 内核还在跑（coreUp=true）但日志流断了时按这个节奏重订阅：
+ * 立刻重连多半撞上内核刚重载、端口还没绑好的窗口，白失败一轮；
+ * 退避太久又会让日志面板长时间空白。只要收到过一行日志，
+ * 调用方就把 attempt 归零（见 AppViewModel.logLoop）。
+ *
+ * @param attempt 已经连续失败的重连次数（0 = 第一次断流）
+ */
+fun logReconnectDelayMs(attempt: Int): Long = when {
+    attempt <= 0 -> 1_000L
+    attempt == 1 -> 2_000L
+    attempt == 2 -> 5_000L
+    else -> 10_000L
+}

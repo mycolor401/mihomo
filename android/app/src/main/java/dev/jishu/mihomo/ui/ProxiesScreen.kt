@@ -554,7 +554,7 @@ private fun NodeCard(
  */
 @Composable
 private fun DelayPill(item: ProxyItem, testing: Boolean, onPing: () -> Unit) {
-    val dColor = delayColor(item.delay, item.alive)
+    val dColor = delayColor(item.delay, item.alive, item.delayTimedOut)
 
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -614,8 +614,18 @@ private fun DelayPill(item: ProxyItem, testing: Boolean, onPing: () -> Unit) {
     }
 }
 
+/**
+ * 延迟胶囊文案，三态分清（语义见 ProxyItem.delay）：
+ *  - >0 显示毫秒。最近一次失败但保留了上次有效值时也显示数字，
+ *    靠配色标红提示已超时（见 delayColor），不把数字抹掉；
+ *  - 0 = 测过但超时且没有可保留的值；
+ *  - -1 = 未测，胶囊本身就是测速按钮，写「测速」提示可点。
+ *    内核已判死（alive=false）却还没 history 的也按超时显示，
+ *    别让用户以为点一下就能测出数字。
+ */
 private fun delayText(item: ProxyItem): String = when {
+    item.delay > 0 -> "${item.delay}ms"
+    item.delay == 0 -> "超时"
     !item.alive -> "超时"
-    item.delay <= 0 -> "测速"
-    else -> "${item.delay}ms"
+    else -> "测速"
 }

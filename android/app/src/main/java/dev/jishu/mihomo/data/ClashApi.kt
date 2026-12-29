@@ -69,7 +69,8 @@ class ClashApi(private val secret: String, private val port: Int) {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                // 与旧 SSE 行为一致：断了就关 flow，logLoop 靠 coreUp 边沿重连
+                // 断了就关 flow；重连（含退避）由 AppViewModel.logLoop 负责，
+                // 它在 coreUp 仍为 true 时会重新订阅，不必等内核重启的边沿
                 close()
             }
 
@@ -79,11 +80,13 @@ class ClashApi(private val secret: String, private val port: Int) {
         }
         val builder = Request.Builder().url("ws://127.0.0.1:$port/logs?level=$level")
         if (secret.isNotEmpty()) builder.header("Authorization", "Bearer $secret")
-        // 长连接单独一个 client：ping 保活防中间层掐空闲连接；
-        // 不能复用上面 readTimeout=10s 的 client 语义
+        // 长连接单独一个 client：不能复用上面 readTimeout=10s 的 client 语义。
+        // 故意不设 pingInterval：这是 127.0.0.1 本机连接，中间没有会掐空闲
+        // 连接的代理/NAT，保活 ping 纯属多余；而且内核的 WebSocket 实现
+        // 不回 pong 时 OkHttp 会判定连接已死、主动断开 —— 表现就是日志流
+        // 每 20 秒断一次。断流后的重连交给 logLoop 的退避逻辑。
         val wsClient = client.newBuilder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
-            .pingInterval(20, TimeUnit.SECONDS)
             .build()
         val socket = wsClient.newWebSocket(builder.build(), listener)
         awaitClose { socket.cancel() }

@@ -24,11 +24,13 @@ internal fun parseProxies(root: JsonObject?): List<ProxyGroup> {
         val items = all.mapNotNull { el ->
             val name = runCatching { el.toString().trim('"') }.getOrNull() ?: return@mapNotNull null
             val node = proxies.obj(name)
+            val delay = delayState(node)
             ProxyItem(
                 name = name,
                 type = node.str("type") ?: "",
-                delay = lastDelay(node),
+                delay = delay.delay,
                 alive = node.bool("alive") ?: true,
+                delayTimedOut = delay.timedOut,
             )
         }
 
@@ -114,12 +116,52 @@ internal fun orderGroups(
     return head + middle + tail
 }
 
-/** 延迟取 history 数组最后一条的 delay（核心测速后追加），没有就是 0 = 未测。 */
-internal fun lastDelay(node: JsonObject?): Int {
-    val history = node.arr("history") ?: return 0
-    val last = history.lastOrNull() ?: return 0
-    return runCatching { (last as JsonObject).int("delay") }.getOrNull() ?: 0
+/**
+ * 一个节点的延迟展示状态。
+ *
+ * @param delay 三态语义见 [ProxyItem.delay]：-1 未测 / 0 超时 / >0 有效毫秒
+ * @param timedOut 最近一次测速失败，[delay] 是保留的上次有效值
+ */
+internal data class DelayState(val delay: Int, val timedOut: Boolean)
+
+/**
+ * 从 /proxies 节点的 history 推导延迟状态。
+ *
+ * 内核每次测速（手动 /delay 或分组自动检查）都往 history 追加一条，
+ * 成功是实际毫秒、失败是 0。所以：
+ *  - history 为空 / 没有 = 从没测过 -> 未测；
+ *  - 最后一条 >0 = 最近一次成功，直接用；
+ *  - 最后一条是 0 = 最近一次失败。往前找上次有效值保留展示并标记超时 ——
+ *    偶发抖动不该把延迟数字抹掉；从来没成功过才显示纯「超时」。
+ *
+ * 状态存储就用内核自己的 history，不在 ViewModel 再维护一份缓存：
+ * 内核重载后 history 清空、状态自然回到未测，不会出现界面还挂着
+ * 上一份配置的陈旧延迟。代价是内核 history 截断时可能找不到上次有效值，
+ * 那就退回纯超时展示，可接受。
+ */
+internal fun delayState(node: JsonObject?): DelayState {
+    val delays = node.arr("history")
+        ?.mapNotNull { entry -> (entry as? JsonObject)?.int("delay") }
+        ?: emptyList()
+    if (delays.isEmpty()) return DelayState(ProxyItem.DELAY_UNTESTED, timedOut = false)
+    val last = delays.last()
+    if (last > 0) return DelayState(last, timedOut = false)
+    val lastValid = delays.dropLast(1).lastOrNull { it > 0 }
+    return if (lastValid != null) {
+        DelayState(lastValid, timedOut = true)
+    } else {
+        DelayState(ProxyItem.DELAY_TIMEOUT, timedOut = false)
+    }
 }
+
+/**
+ * 解析 /proxies/{name}/delay 的返回：成功是 {"delay": 123}，
+ * 失败时内核返回非 2xx，ClashApi.call 已折成 null。
+ * 返回 null = 本次测速失败（超时 / 节点不通 / 接口无响应），
+ * 调用方据此区分，而不是把失败也当 0ms 成功。
+ */
+internal fun parseDelayResponse(root: JsonElement?): Int? =
+    root.obj().int("delay")?.takeIf { it > 0 }
 
 /** 从 /configs 里取当前模式，取不到就用本地记录。 */
 internal fun parseMode(configs: JsonObject?, fallback: String): String = configs.str("mode") ?: fallback

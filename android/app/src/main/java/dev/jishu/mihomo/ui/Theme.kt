@@ -176,11 +176,18 @@ fun MihomoTheme(
     )
 }
 
-/** 延迟分级配色：<200 优、<500 中、其余差、0 视为未测。 */
+/**
+ * 延迟分级配色：<200 优、<500 中、其余差。
+ *
+ * 三态（语义见 ProxyItem.delay）：未测（-1）用次要色、超时（0）标红；
+ * 保留上次有效值但最近一次失败（timedOut）或内核判死（!alive）时，
+ * 数字照常显示但标红 —— 让用户一眼看出这个数字已经不新鲜了。
+ */
 @Composable
-fun delayColor(delay: Int, alive: Boolean = true): Color = when {
-    !alive -> Bad
-    delay <= 0 -> TextSecondary
+fun delayColor(delay: Int, alive: Boolean = true, timedOut: Boolean = false): Color = when {
+    delay == 0 -> Bad
+    delay < 0 -> if (alive) TextSecondary else Bad
+    timedOut || !alive -> Bad
     delay < 200 -> Good
     delay < 500 -> Warn
     else -> Bad

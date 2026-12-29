@@ -170,9 +170,10 @@ func refreshGeoAvailability() geoAvailability {
 // NewGEOIP/NewGEOSITE/NewIPASN，漏任何一个都会同步下载或整载失败。
 func stripGeoRules(doc map[string]any) {
 	avail := refreshGeoAvailability()
-	if avail.geoIP && avail.geoSite && avail.asn {
-		return // 数据都在，不改动用户的配置
-	}
+	// 注意不能因 geo 数据齐全就整段跳过：dns/sniffer 里引用未定义
+	// rule-provider 的 rule-set: 条目与 geo 数据无关，漏过同样整载失败，
+	// stripSnifferGeo/stripDNSGeo 内部按可用性自行决定剥不剥 geo 项。
+	ruleProviders := ruleProviderBehaviors(doc)
 
 	if rules, ok := doc["rules"].([]any); ok && len(rules) > 0 {
 		kept := filterGeoRuleList(rules, avail, "rules")
@@ -197,8 +198,8 @@ func stripGeoRules(doc map[string]any) {
 	}
 
 	stripInlineClassicalProviders(doc, avail)
-	stripSnifferGeo(doc, avail)
-	stripDNSGeo(doc, avail)
+	stripSnifferGeo(doc, avail, ruleProviders)
+	stripDNSGeo(doc, avail, ruleProviders)
 }
 
 // filterGeoRuleList 过滤规则列表，非字符串元素原样保留（不该由我们判死刑，
@@ -243,14 +244,14 @@ func stripInlineClassicalProviders(doc map[string]any, avail geoAvailability) {
 // stripSnifferGeo 剥 sniffer 里 geosite:/geoip: 形式的条目。
 // parseSniffer 不看 enable 与否都会解析 force/skip-domain 与
 // skip-src/dst-address，禁用状态下也不能留。
-func stripSnifferGeo(doc map[string]any, avail geoAvailability) {
+func stripSnifferGeo(doc map[string]any, avail geoAvailability, ruleProviders map[string]string) {
 	sniffer, ok := doc["sniffer"].(map[string]any)
 	if !ok {
 		return
 	}
 	for _, key := range []string{"force-domain", "skip-domain"} {
 		if list, ok := sniffer[key].([]any); ok {
-			sniffer[key] = filterGeoDomainList(list, avail, "sniffer."+key)
+			sniffer[key] = filterGeoDomainList(list, avail, ruleProviders, "sniffer."+key)
 		}
 	}
 	for _, key := range []string{"skip-src-address", "skip-dst-address"} {
@@ -263,7 +264,7 @@ func stripSnifferGeo(doc map[string]any, avail geoAvailability) {
 // stripDNSGeo 剥 dns 里依赖 geo 数据的项。
 // tunFd>0 时 dns 已被 sanitizeDNS 整体替换成无 geo 的版本，这里是 no-op；
 // tunFd=0（无 TUN 重载/仅 mixed 端口）时订阅的 dns 原样进内核，必须剥。
-func stripDNSGeo(doc map[string]any, avail geoAvailability) {
+func stripDNSGeo(doc map[string]any, avail geoAvailability, ruleProviders map[string]string) {
 	dns, ok := doc["dns"].(map[string]any)
 	if !ok {
 		return
@@ -290,19 +291,38 @@ func stripDNSGeo(doc map[string]any, avail geoAvailability) {
 	}
 
 	// nameserver-policy 的 key 形如 "geosite:cn" 或 "geosite:cn,google"，
-	// 整条 key 都依赖 GeoSite.dat，缺失时整条删。
+	// 整条 key 都依赖 GeoSite.dat，缺失时整条删；"rule-set:a,b" 引用
+	// 未定义/ipcidr provider 时只保留合格子项，全部不合格整条删。
 	for _, key := range []string{"nameserver-policy", "proxy-server-nameserver-policy"} {
-		if policy, ok := dns[key].(map[string]any); ok && !avail.geoSite {
-			for k := range policy {
-				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(k)), "geosite:") {
+		policy, ok := dns[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		for k := range policy {
+			trimmed := strings.TrimSpace(k)
+			lower := strings.ToLower(trimmed)
+			switch {
+			case strings.HasPrefix(lower, "geosite:") && !avail.geoSite:
+				delete(policy, k)
+				log.Warnln("[APP] 移除 dns.%s 条目（缺 GeoSite.dat）: %s", key, k)
+			case strings.HasPrefix(lower, "rule-set:"):
+				kept := keptRuleSetNames(trimmed[len("rule-set:"):], ruleProviders, "dns."+key+" 条目")
+				if len(kept) == 0 {
 					delete(policy, k)
-					log.Warnln("[APP] 移除 dns.%s 条目（缺 GeoSite.dat）: %s", key, k)
+				} else if rewritten := "rule-set:" + strings.Join(kept, ","); rewritten != k {
+					policy[rewritten] = policy[k]
+					delete(policy, k)
 				}
 			}
 		}
 	}
 
 	if list, ok := dns["fake-ip-filter"].([]any); ok {
+		// rule 模式条目是规则形式，只查 geo/rule-set 引用；
+		// blacklist/whitelist 是域名模式，非法域名条目一并剥
+		// （留着内核 parseDomain 整份配置加载失败）。
+		mode, _ := dns["fake-ip-filter-mode"].(string)
+		ruleMode := strings.EqualFold(strings.TrimSpace(mode), "rule")
 		kept := make([]any, 0, len(list))
 		for _, e := range list {
 			s, ok := e.(string)
@@ -310,34 +330,86 @@ func stripDNSGeo(doc map[string]any, avail geoAvailability) {
 				kept = append(kept, e)
 				continue
 			}
-			// 两种写法都要认：域名模式 "geosite:cn"，规则模式
-			// "GEOSITE,cn,real-ip"（含逻辑规则内嵌）。
-			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "geosite:") {
+			trimmed := strings.TrimSpace(s)
+			lower := strings.ToLower(trimmed)
+			switch {
+			case strings.HasPrefix(lower, "geosite:"):
 				if !avail.geoSite {
 					log.Warnln("[APP] 跳过 dns.fake-ip-filter 条目（缺 GeoSite.dat）: %s", s)
 					continue
 				}
-			} else if ruleNeedsUnavailableGeo(s, avail) {
-				log.Warnln("[APP] 跳过 dns.fake-ip-filter 条目（缺 geo 数据文件）: %s", s)
-				continue
+				kept = append(kept, e)
+			case strings.HasPrefix(lower, "rule-set:"):
+				names := keptRuleSetNames(trimmed[len("rule-set:"):], ruleProviders, "dns.fake-ip-filter 条目")
+				if len(names) == 0 {
+					continue
+				}
+				kept = append(kept, "rule-set:"+strings.Join(names, ","))
+			case ruleMode:
+				// 规则模式两种 geo 写法都要认："GEOSITE,cn,real-ip"
+				// 与 "RULE-SET,名,real-ip"（后者引用未定义 provider 整载失败）。
+				if ruleNeedsUnavailableGeo(s, avail) {
+					log.Warnln("[APP] 跳过 dns.fake-ip-filter 条目（缺 geo 数据文件）: %s", s)
+					continue
+				}
+				if typ, payload, _ := strings.Cut(trimmed, ","); strings.EqualFold(strings.TrimSpace(typ), "RULE-SET") {
+					name, _, _ := strings.Cut(payload, ",")
+					if len(keptRuleSetNames(strings.TrimSpace(name), ruleProviders, "dns.fake-ip-filter 条目")) == 0 {
+						continue
+					}
+				}
+				kept = append(kept, e)
+			default:
+				// 没写 mode 却贴了规则形式条目（"GEOSITE,cn,real-ip"）：
+				// 仍按规则查 geo/rule-set 引用，其余原样保留不转换
+				// （whitelist 语义下转换会反转含义）。
+				if isFakeIPRuleForm(s) {
+					if ruleNeedsUnavailableGeo(s, avail) {
+						log.Warnln("[APP] 跳过 dns.fake-ip-filter 条目（缺 geo 数据文件）: %s", s)
+						continue
+					}
+					if typ, payload, _ := strings.Cut(trimmed, ","); strings.EqualFold(strings.TrimSpace(typ), "RULE-SET") {
+						name, _, _ := strings.Cut(payload, ",")
+						if len(keptRuleSetNames(strings.TrimSpace(name), ruleProviders, "dns.fake-ip-filter 条目")) == 0 {
+							continue
+						}
+					}
+					kept = append(kept, e)
+					continue
+				}
+				if keptEntry, ok := filterDomainPatternEntry(s, avail, ruleProviders); ok {
+					kept = append(kept, keptEntry)
+				}
 			}
-			kept = append(kept, e)
 		}
 		dns["fake-ip-filter"] = kept
 	}
 }
 
-// filterGeoDomainList 过滤 parseDomain 形式的列表（geosite: 条目）。
-func filterGeoDomainList(list []any, avail geoAvailability, where string) []any {
+// filterGeoDomainList 过滤 parseDomain 形式的列表（geosite:/rule-set: 条目）。
+// 普通条目原样保留不做域名校验：sniffer skip-domain 里有 "Mijia Cloud"
+// 这类带空格的合法条目，校验会误剥。
+func filterGeoDomainList(list []any, avail geoAvailability, ruleProviders map[string]string, where string) []any {
 	kept := make([]any, 0, len(list))
 	for _, e := range list {
 		s, ok := e.(string)
-		if ok && !avail.geoSite &&
-			strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "geosite:") {
-			log.Warnln("[APP] 跳过 %s 条目（缺 GeoSite.dat）: %s", where, s)
+		if !ok {
+			kept = append(kept, e)
 			continue
 		}
-		kept = append(kept, e)
+		trimmed := strings.TrimSpace(s)
+		lower := strings.ToLower(trimmed)
+		switch {
+		case strings.HasPrefix(lower, "geosite:") && !avail.geoSite:
+			log.Warnln("[APP] 跳过 %s 条目（缺 GeoSite.dat）: %s", where, s)
+		case strings.HasPrefix(lower, "rule-set:"):
+			names := keptRuleSetNames(trimmed[len("rule-set:"):], ruleProviders, where+" 条目")
+			if len(names) > 0 {
+				kept = append(kept, "rule-set:"+strings.Join(names, ","))
+			}
+		default:
+			kept = append(kept, e)
+		}
 	}
 	return kept
 }

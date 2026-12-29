@@ -7,7 +7,10 @@
 package mihomo
 
 import (
+	"net/url"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/common/yaml"
+	"github.com/metacubex/mihomo/component/trie"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
@@ -29,9 +33,10 @@ const (
 	SplitExclude = "exclude"
 )
 
-// 健康检查统一走 HTTPS：明文 HTTP 会被机场劫持测速或不兼容重复 HEAD，
-// 好节点被误判成 dead（内核日志 alive:false delay:65535），选择器原地不动。
-const testURL = "https://www.gstatic.com/generate_204"
+// 健康检查默认测速地址。generate_204 明文 HTTP 响应最小、建连最快，
+// 且 unified-delay 下测的是完整 HTTP 往返，延迟口径统一；
+// App 可经 SetTestURL 覆盖（例如换成 apple 的 generate_204 镜像）。
+const defaultTestURL = "http://www.gstatic.com/generate_204"
 
 // DefaultController 是兜底监听地址。实际端口由 App 侧动态挑选，
 // 因为 9090 是 Clash 系客户端的默认端口，同时开着别的客户端会绑不上。
@@ -44,7 +49,7 @@ var (
 
 	// 装载代号：每次 Load 递增。用于识别「加载完成时已经被更新的加载取代」，
 	// 避免旧的 shutdown（无 TUN 重载）把新连上的隧道配置覆盖掉。
-	loadGen   uint64
+	loadGen    uint64
 	appliedGen uint64
 	logStarted bool
 
@@ -58,6 +63,17 @@ var (
 	// 0 = 不覆盖（沿用配置里的值）；>0 = buildConfig 强制写入。
 	// 同 dnsPreset 用包级变量，避免改 gomobile 绑定签名。
 	mixedPort int32
+
+	// allowIpv6：是否让内核接管 IPv6。默认关，对齐 CMFA/FlClash 的
+	// allowIpv6=false（Android 侧不加 v6 地址/路由/DNS，v6 走系统默认网络）。
+	// 开时 buildConfig 同步打开 doc ipv6、dns.ipv6 与 TUN inet6-address，
+	// Android 侧必须同时加 v6 地址/路由，两边不一致正是国内 App
+	// v6 直连挂死堆积的来源。同 dnsPreset 用包级变量，避免改 Load 签名。
+	allowIpv6 bool
+
+	// testURLCustom：App 配置的测速 URL，空 = defaultTestURL。
+	// 同样是纯本地偏好，用包级变量在 Load 之前设进来。
+	testURLCustom string
 )
 
 // 日志文件上限：超过就截断，避免跨重启无限累积（历史踩过 16MB 的坑）。
@@ -89,6 +105,42 @@ func SetMixedPort(port int32) {
 	} else {
 		mixedPort = 0
 	}
+}
+
+// SetAllowIpv6 设置是否让内核接管 IPv6，在 Load 之前调用。
+// 关（默认）= 强制 ipv6:false、dns.ipv6 false、TUN 不带 inet6-address；
+// 开 = 三处一起打开，Android 侧须同步给 VpnService 加 v6 地址/路由/DNS。
+func SetAllowIpv6(allow bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	allowIpv6 = allow
+}
+
+// SetTestURL 设置健康检查测速 URL，在 Load 之前调用；空字符串恢复默认。
+// 只接受 http:// / https:// 开头的地址，其余忽略并保持原值——
+// 测速 URL 写错会让所有节点被判 dead，比不生效更糟。
+func SetTestURL(url string) {
+	mu.Lock()
+	defer mu.Unlock()
+	url = strings.TrimSpace(url)
+	if url == "" {
+		testURLCustom = ""
+		return
+	}
+	lower := strings.ToLower(url)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		log.Warnln("[APP] 忽略非法测速 URL（须 http/https 开头）: %s", url)
+		return
+	}
+	testURLCustom = url
+}
+
+// effectiveTestURL 返回当前生效的测速 URL。
+func effectiveTestURL() string {
+	if testURLCustom != "" {
+		return testURLCustom
+	}
+	return defaultTestURL
 }
 
 // dnsNameserver 按当前预设返回 nameserver 列表。
@@ -170,6 +222,14 @@ func Init(home string) error {
 	mu.Lock()
 	defer mu.Unlock()
 
+	// 内存收敛：Android 上 Go 运行时默认 GCPercent=100、内存上限无穷，
+	// 长时间跑 fake-ip 池/连接表/geo 匹配器，堆只涨不缩，容易被系统
+	// 按高内存进程杀掉。GCPercent 收到 50 让回收更勤，软上限 128MB
+	// 逼运行时在逼近时主动 GC/归还，而不是等 LMK 来杀。
+	// SetMemoryLimit 是软限制：真需要时仍可超，不会直接 OOM 崩。
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(128 << 20)
+
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
@@ -177,6 +237,15 @@ func Init(home string) error {
 	C.SetHomeDir(home)
 	log.Infoln("[APP] mihomo %s init, home=%s", C.Version, home)
 	return nil
+}
+
+// TrimMemory 主动回收并把空闲堆归还操作系统。
+// 供 App 在切后台/onTrimMemory 时调用：Go 堆的空闲页默认不立刻还给
+// 系统，进程 RSS 看着一直高，后台更容易被杀。不持 mu：GC 本身线程安全，
+// 且不应阻塞正在进行的 Load。
+func TrimMemory() {
+	runtime.GC()
+	debug.FreeOSMemory()
 }
 
 // Version 返回核心版本号，用于 UI 展示。
@@ -252,9 +321,10 @@ func CountProxies(configPath string) string {
 // Load 装载配置并启动核心。
 //
 // controller  RESTful API 监听地址，形如 "127.0.0.1:19090"。
-//             端口由 App 侧动态挑选 —— 9090 是 Clash 系客户端的默认端口，
-//             同时开着别的客户端时会绑不上，而 ApplyConfig 不会因此返回错误，
-//             表现为「内核显示就绪但所有 API 都是空」。
+//
+//	端口由 App 侧动态挑选 —— 9090 是 Clash 系客户端的默认端口，
+//	同时开着别的客户端时会绑不上，而 ApplyConfig 不会因此返回错误，
+//	表现为「内核显示就绪但所有 API 都是空」。
 func Load(configPath string, tunFd int32, stack string, mtu int32, secret string, splitMode string, packages string, controller string, mode string) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -363,15 +433,21 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 	if _, ok := doc["log-level"]; !ok {
 		doc["log-level"] = "info"
 	}
-	// 强制关 IPv6，对齐 ClashMetaForAndroid/FlClash 的 allowIpv6=false
-	// 默认：Android 侧 buildTun 不加 v6 地址/路由/DNS，v6 流量走系统
-	// 默认网络。订阅自带 ipv6: true 时若保留，内核 parseIPV6 会保留
-	// TUN inet6 地址、DNS 也解析 AAAA，两边不一致正是国内 App
-	// v6 直连挂死堆积的来源。将来做「允许 IPv6」开关时两边一起开。
-	if v, ok := doc["ipv6"].(bool); ok && v {
+	// IPv6 由 App 开关决定（SetAllowIpv6），不由订阅决定。
+	// 关（默认）对齐 ClashMetaForAndroid/FlClash 的 allowIpv6=false：
+	// Android 侧 buildTun 不加 v6 地址/路由/DNS，v6 流量走系统默认网络；
+	// 订阅自带 ipv6: true 时若保留，内核 parseIPV6 会保留 TUN inet6
+	// 地址、DNS 也解析 AAAA，两边不一致正是国内 App v6 直连挂死堆积的来源。
+	// 开时 doc/dns/TUN 三处一起开（dns 见 sanitizeDNS，TUN 见下）。
+	if v, ok := doc["ipv6"].(bool); ok && v && !allowIpv6 {
 		log.Warnln("[APP] ipv6 强制改为 false（对齐 CMFA allowIpv6=false，Android 侧不接管 v6）")
 	}
-	doc["ipv6"] = false
+	doc["ipv6"] = allowIpv6
+
+	// unified-delay：测速延迟统一为完整 HTTP 往返（含建连/握手），
+	// 否则不同协议节点口径不一（有的只测 TCP 建连），url-test 选出的
+	// 「最快」未必是真最快。订阅关掉也强制打开，这是本地偏好。
+	doc["unified-delay"] = true
 
 	if tunFd > 0 {
 		stackName := stack
@@ -382,12 +458,12 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 			stackName = "mips"
 		}
 		tun := map[string]any{
-			"enable":                   true,
-			"stack":                    stackName,
-			"file-descriptor":          int(tunFd),
-			"mtu":                      int(mtu),
-			"dns-hijack":               []string{"any:53"},
-			"auto-route":               false,
+			"enable":          true,
+			"stack":           stackName,
+			"file-descriptor": int(tunFd),
+			"mtu":             int(mtu),
+			"dns-hijack":      []string{"any:53"},
+			"auto-route":      false,
 			// 必须是 false：打开会创建 NetworkUpdateMonitor，内部要开 netlink socket，
 			// 而 Android 非 root 应用被 SELinux 禁止，内核直接报
 			//   Start TUN listening error: create NetworkUpdateMonitor: netlink socket in Android is banned
@@ -403,7 +479,13 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 			// 两者曾写成 172.19.0.1 vs 198.18.0.1，导致内核
 			// bind "cannot assign requested address"，TUN 静默失败。
 			"inet4-address": []string{"198.18.0.1/30"},
-			"inet6-address": []string{"fdfe:dcba:9876::1/126"},
+		}
+		// inet6-address 只在 IPv6 开关打开时带：关时带了它，内核
+		// parseIPV6 虽会剥，但配置口径与 Android 侧不一致徒增误判；
+		// 开时与 CMFA 的 fdfe:dcba:9876::1/126 对齐，Android 侧
+		// VpnService 须同步 addAddress 同一地址。
+		if allowIpv6 {
+			tun["inet6-address"] = []string{"fdfe:dcba:9876::1/126"}
 		}
 
 		pkgs := splitPackages(packages)
@@ -417,7 +499,7 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 		}
 		doc["tun"] = tun
 
-		doc["dns"] = sanitizeDNS(doc["dns"])
+		doc["dns"] = sanitizeDNS(doc["dns"], ruleProviderBehaviors(doc))
 	} else {
 		doc["tun"] = map[string]any{"enable": false}
 	}
@@ -472,10 +554,78 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 //
 // 正确处理：用 fake-ip + 纯国内公共 DNS。fake-ip 会立刻返回 198.18.x.x，
 // 真实解析推迟到连接时做，此时按域名规则分流即可，不会被 DNS 污染影响。
-func sanitizeDNS(existing any) map[string]any {
+// defaultFakeIPFilter 默认不走 fake-ip 的域名（blacklist 语义：命中即真实解析）。
+//
+// 命中这些域名的共同点：拿 fake-ip 必然坏事——
+//   - 局域网/localhost：真实地址就是本机/内网，fake-ip 指向虚空；
+//   - NTP：校时要真实解析，且常被用来判网络通断；
+//   - 连通性检测（Windows NCSI、Android/国产 ROM）：系统靠它判「有没有网」，
+//     fake-ip 会让系统误判无网/受限，Wi-Fi 图标打叉、移动数据乱切；
+//   - STUN：WebRTC 打洞要真实地址，fake-ip 直接打不通；
+//   - 企业微信 localhost.*：本地服务探测，必须解析到 127.0.0.1。
+//
+// 通配语法与内核 trie 一致：*. 只匹配一层，+. 匹配自身及所有子域，
+// 中间层 * 匹配一层（如 time.*.com、+.stun.*.*）。
+var defaultFakeIPFilter = []string{
+	"*.lan", "*.local", "*.localdomain", "*.localhost", "localhost",
+	"localhost.ptlogin2.qq.com", "localhost.work.weixin.qq.com",
+	"dns.msftncsi.com", "+.msftncsi.com", "*.msftconnecttest.com",
+	"connectivitycheck.gstatic.com", "connectivitycheck.android.com",
+	"connectivitycheck.platform.hicloud.com", "connect.rom.miui.com",
+	"wifi.vivo.com.cn",
+	"time.*.com", "ntp.*.com",
+	"+.stun.*.*", "+.stun.*.*.*", "+.stun.*.*.*.*",
+}
+
+// ruleProviderBehaviors 取 doc 里 rule-providers 的 name -> behavior（小写）。
+// fake-ip-filter / nameserver-policy 的 rule-set: 条目引用未定义的
+// provider 时内核整份配置加载失败，合并/保留前必须先查这张表；
+// behavior 为 ipcidr 的 provider 也不能用作域名匹配（parseDomainRuleSet 拒收）。
+func ruleProviderBehaviors(doc map[string]any) map[string]string {
+	provs, ok := doc["rule-providers"].(map[string]any)
+	if !ok || len(provs) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(provs))
+	for name, v := range provs {
+		behavior := ""
+		if pm, ok := v.(map[string]any); ok {
+			behavior, _ = pm["behavior"].(string)
+		}
+		out[name] = strings.ToLower(strings.TrimSpace(behavior))
+	}
+	return out
+}
+
+// sanitizeDNS 保证 DNS 配置可用，避免被污染或解析失败。
+//
+// 机场订阅常见写法：
+//
+//	fallback: [1.1.1.1, 8.8.8.8]
+//	fallback-filter: { geoip: true, geosite: [gfw] }
+//	respect-rules: true
+//
+// 问题在于 fallback 里的境外 DNS 是「直连」出去的（日志可见
+// mihomo --> 1.1.1.1:53 using DIRECT），在受限网络里直接超时；
+// 同时 fallback-filter 依赖 GeoSite.dat，缺数据时判不了。
+// 结果是 google 这类域名解析失败或被污染，污染 IP 又命中
+// GEOIP,CN,DIRECT 被踢去直连，于是「看着连上了但打不开网页」。
+//
+// 正确处理：用 fake-ip + 纯国内公共 DNS。fake-ip 会立刻返回 198.18.x.x，
+// 真实解析推迟到连接时做，此时按域名规则分流即可，不会被 DNS 污染影响。
+//
+// 但订阅里有用的部分要保留合并，不能整段覆盖：
+//   - fake-ip-filter 与默认豁免合并（订阅常带自家业务域名豁免）；
+//   - proxy-server-nameserver 的国内条目保留（解析节点域名用）；
+//   - nameserver-policy 中「国内域名/geosite:cn 类 key + 国内/加密 DNS 值」保留。
+//
+// 合并/保留前一律过滤：缺 GeoSite.dat 的 geosite: 条目、引用未定义
+// rule-provider 的 rule-set: 条目、非法域名条目——任一漏过都会让
+// 内核同步下载 geo 数据卡死或整份配置加载失败。
+func sanitizeDNS(existing any, ruleProviders map[string]string) map[string]any {
 	base := map[string]any{
 		"enable":        true,
-		"ipv6":          false,
+		"ipv6":          allowIpv6,
 		"enhanced-mode": "fake-ip",
 		"fake-ip-range": "198.18.0.1/16",
 		// default-nameserver 必须是纯 IP：它是用来解析 DoH 服务器域名的引导 DNS，
@@ -483,11 +633,7 @@ func sanitizeDNS(existing any) map[string]any {
 		"default-nameserver": []string{"223.5.5.5", "119.29.29.29", "114.114.114.114"},
 		"nameserver":         dnsNameserver(),
 		"use-hosts":          true,
-		"fake-ip-filter": []string{
-			"*.lan", "*.local", "*.localdomain", "*.localhost",
-			"localhost.ptlogin2.qq.com", "dns.msftncsi.com",
-			"*.msftconnecttest.com", "time.*.com", "ntp.*.com",
-		},
+		"fake-ip-filter":     append([]string(nil), defaultFakeIPFilter...),
 	}
 
 	m, ok := existing.(map[string]any)
@@ -507,6 +653,13 @@ func sanitizeDNS(existing any) map[string]any {
 		log.Warnln("[APP] DNS 强制改为 fake-ip（原配置: %v），避免解析被污染", m["enhanced-mode"])
 	}
 
+	avail := refreshGeoAvailability()
+
+	// 合并订阅自带 fake-ip-filter（不覆盖默认豁免）。
+	if list, ok := toStringList(m["fake-ip-filter"]); ok && len(list) > 0 {
+		base["fake-ip-filter"] = mergeFakeIPFilter(list, m["fake-ip-filter-mode"], avail, ruleProviders)
+	}
+
 	// 保留用户自定义的国内 nameserver（如果显式配了）
 	//
 	// 但 DoH 预设优先：用户显式选了「加密 DNS」时，不能被订阅自带的
@@ -520,11 +673,37 @@ func sanitizeDNS(existing any) map[string]any {
 		}
 	}
 
+	// proxy-server-nameserver 保留国内条目：它负责解析节点服务器域名，
+	// 订阅配国内 DNS 是对的（节点域名多在国内解析才准）；境外条目直连
+	// 超时剔除，过滤后为空就不写该项（内核回退用 nameserver）。
+	if list, ok := toStringList(m["proxy-server-nameserver"]); ok && len(list) > 0 {
+		if domestic := filterDomestic(list); len(domestic) > 0 {
+			base["proxy-server-nameserver"] = domestic
+		} else {
+			log.Infoln("[APP] proxy-server-nameserver 无国内条目，移除（回退 nameserver）")
+		}
+	}
+
+	// nameserver-policy 保留「国内 key + 国内/加密值」的条目，
+	// 其余（境外域名走国内 DNS 会被污染、国内域名走境外 DNS 直连超时）丢弃。
+	if policy := sanitizeNameserverPolicy(m["nameserver-policy"], avail, ruleProviders); len(policy) > 0 {
+		base["nameserver-policy"] = policy
+	}
+	// proxy-server-nameserver-policy 同口径保留，但内核要求它存在时
+	// proxy-server-nameserver 必须非空，否则整份配置加载失败。
+	if _, hasProxyNS := base["proxy-server-nameserver"]; hasProxyNS {
+		if policy := sanitizeNameserverPolicy(m["proxy-server-nameserver-policy"], avail, ruleProviders); len(policy) > 0 {
+			base["proxy-server-nameserver-policy"] = policy
+		}
+	} else if _, exists := m["proxy-server-nameserver-policy"]; exists {
+		log.Infoln("[APP] 移除 proxy-server-nameserver-policy（无国内 proxy-server-nameserver 支撑）")
+	}
+
 	// fallback / fallback-filter / respect-rules 一律丢弃：
 	//   - fallback 的境外 DNS 直连超时
 	//   - fallback-filter 依赖 GeoSite.dat
 	//   - respect-rules 会让 DNS 自身也走规则，加剧失败
-	for _, k := range []string{"fallback", "fallback-filter", "respect-rules", "proxy-server-nameserver"} {
+	for _, k := range []string{"fallback", "fallback-filter", "respect-rules"} {
 		if _, exists := m[k]; exists {
 			log.Infoln("[APP] 移除 DNS 配置项 %s（fake-ip 下不需要）", k)
 		}
@@ -533,9 +712,309 @@ func sanitizeDNS(existing any) map[string]any {
 	return base
 }
 
+// mergeFakeIPFilter 把订阅 fake-ip-filter 合并进默认豁免表（去重、保序：
+// 默认在前，订阅新增在后）。
+//
+// 订阅的 fake-ip-filter-mode 决定条目语义，必须先归一到 blacklist：
+//   - blacklist（默认）：条目即豁免域名模式，原样合并；
+//   - rule：条目是 "DOMAIN-SUFFIX,qq.com,real-ip" 形式的规则，
+//     把 real-ip 的域名类规则转成等价的 blacklist 模式再合并；
+//     fake-ip 动作与 DOMAIN-KEYWORD/REGEX/MATCH 无法用 blacklist 表达，
+//     丢弃并 log（默认本就走 fake-ip，丢 fake-ip 规则影响最小）；
+//   - whitelist：条目是「只有这些才走 fake-ip」，与 blacklist 语义相反，
+//     合并进来会把本该 fake 的域名豁免掉，整表丢弃并 log。
+func mergeFakeIPFilter(list []string, modeRaw any, avail geoAvailability, ruleProviders map[string]string) []string {
+	mode, _ := modeRaw.(string)
+	mode = strings.ToLower(strings.TrimSpace(mode))
+
+	out := append([]string(nil), defaultFakeIPFilter...)
+	seen := make(map[string]struct{}, len(out)+len(list))
+	for _, e := range out {
+		seen[strings.ToLower(e)] = struct{}{}
+	}
+	add := func(entry string) {
+		key := strings.ToLower(entry)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, entry)
+	}
+
+	switch mode {
+	case "", "blacklist":
+		for _, e := range list {
+			// 没写 mode 却贴了规则形式条目：按规则语义转换再合并。
+			if isFakeIPRuleForm(e) {
+				if pattern, ok := fakeIPRuleToPattern(e); ok {
+					if kept, ok := filterDomainPatternEntry(pattern, avail, ruleProviders); ok {
+						add(kept)
+					}
+				}
+				continue
+			}
+			if kept, ok := filterDomainPatternEntry(e, avail, ruleProviders); ok {
+				add(kept)
+			}
+		}
+	case "rule":
+		for _, e := range list {
+			if pattern, ok := fakeIPRuleToPattern(e); ok {
+				if kept, ok := filterDomainPatternEntry(pattern, avail, ruleProviders); ok {
+					add(kept)
+				}
+			}
+		}
+	case "whitelist":
+		log.Warnln("[APP] 订阅 fake-ip-filter 为 whitelist 模式，与默认 blacklist 豁免语义相反，不合并其 %d 条条目", len(list))
+	default:
+		log.Warnln("[APP] 订阅 fake-ip-filter-mode=%q 不认识，不合并其条目", mode)
+	}
+	return out
+}
+
+// isFakeIPRuleForm 判断条目是否为 rule 模式写法
+// （"DOMAIN-SUFFIX,example.com,real-ip"）：订阅常忘了写
+// fake-ip-filter-mode: rule 就直接贴规则形式条目，blacklist 下
+// 内核会把它当域名模式（永不命中），合并时应按规则语义转换。
+func isFakeIPRuleForm(entry string) bool {
+	parts := strings.Split(strings.TrimSpace(entry), ",")
+	if len(parts) < 3 {
+		return false
+	}
+	action := strings.ToLower(strings.TrimSpace(parts[len(parts)-1]))
+	if action != "real-ip" && action != "fake-ip" {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(parts[0])) {
+	case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-REGEX",
+		"DOMAIN-WILDCARD", "GEOSITE", "RULE-SET", "MATCH":
+		return true
+	}
+	return false
+}
+
+// fakeIPRuleToPattern 把 rule 模式的 fake-ip-filter 条目转成 blacklist
+// 域名模式。只转 real-ip 动作的域名类规则，其余丢弃并 log。
+func fakeIPRuleToPattern(entry string) (string, bool) {
+	parts := strings.Split(strings.TrimSpace(entry), ",")
+	if len(parts) < 3 {
+		log.Warnln("[APP] 跳过 fake-ip-filter 条目（rule 模式格式非法）: %s", entry)
+		return "", false
+	}
+	action := strings.ToLower(strings.TrimSpace(parts[len(parts)-1]))
+	// 参数尾巴（如 no-resolve）不该出现在这里；动作取最后一段，
+	// 若最后一段不是 fake-ip/real-ip，说明格式不对，内核也会拒收。
+	if action != "real-ip" && action != "fake-ip" {
+		log.Warnln("[APP] 跳过 fake-ip-filter 条目（动作不是 fake-ip/real-ip）: %s", entry)
+		return "", false
+	}
+	if action == "fake-ip" {
+		log.Warnln("[APP] 跳过 fake-ip-filter 条目（fake-ip 动作无法用 blacklist 表达，默认即 fake-ip）: %s", entry)
+		return "", false
+	}
+	typ := strings.ToUpper(strings.TrimSpace(parts[0]))
+	payload := strings.TrimSpace(parts[1])
+	switch typ {
+	case "DOMAIN":
+		return payload, true
+	case "DOMAIN-SUFFIX":
+		return "+." + payload, true
+	case "DOMAIN-WILDCARD":
+		return payload, true
+	case "GEOSITE":
+		return "geosite:" + payload, true
+	case "RULE-SET":
+		return "rule-set:" + payload, true
+	default:
+		log.Warnln("[APP] 跳过 fake-ip-filter 条目（%s 无法转成域名模式）: %s", typ, entry)
+		return "", false
+	}
+}
+
+// keptRuleSetNames 过滤 rule-set: 后面的 provider 名列表：
+// 只保留已定义且 behavior 非 ipcidr 的（ipcidr 不能作域名匹配，
+// 内核 parseDomainRuleSet 拒收；未定义的引用会让整份配置加载失败）。
+func keptRuleSetNames(part string, ruleProviders map[string]string, where string) []string {
+	var kept []string
+	for _, name := range strings.Split(part, ",") {
+		name = strings.TrimSpace(name)
+		behavior, defined := ruleProviders[name]
+		if !defined {
+			log.Warnln("[APP] 跳过 %s 中的 rule-set（未定义 rule-provider）: %s", where, name)
+			continue
+		}
+		if behavior == "ipcidr" {
+			log.Warnln("[APP] 跳过 %s 中的 rule-set（behavior=ipcidr 不能作域名匹配）: %s", where, name)
+			continue
+		}
+		kept = append(kept, name)
+	}
+	return kept
+}
+
+// filterDomainPatternEntry 校验一条 blacklist 域名模式条目
+// （fake-ip-filter / sniffer force-domain 同形）：
+//   - geosite:<分类>[,<分类>...]：缺 GeoSite.dat 时整条丢弃；
+//   - rule-set:<名>[,<名>...]：只保留已定义且 behavior 非 ipcidr 的
+//     provider，全部缺失时整条丢弃，部分缺失时重写为保留部分；
+//   - 普通域名模式：剥 +. / *. 前缀后用 trie.ValidAndSplitDomain 校验，
+//     非法丢弃——留着内核 parseDomain 会整份配置加载失败。
+//
+// 返回（保留的条目文本, 是否保留）。丢弃一律 log。
+func filterDomainPatternEntry(entry string, avail geoAvailability, ruleProviders map[string]string) (string, bool) {
+	trimmed := strings.TrimSpace(entry)
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.HasPrefix(lower, "geosite:"):
+		if !avail.geoSite {
+			log.Warnln("[APP] 跳过 fake-ip-filter 条目（缺 GeoSite.dat）: %s", entry)
+			return "", false
+		}
+		return trimmed, true
+	case strings.HasPrefix(lower, "rule-set:"):
+		kept := keptRuleSetNames(trimmed[len("rule-set:"):], ruleProviders, "fake-ip-filter 条目")
+		if len(kept) == 0 {
+			return "", false
+		}
+		return "rule-set:" + strings.Join(kept, ","), true
+	default:
+		// +.example.com / *.example.com 剥前缀再校验本体；
+		// 中间层通配（time.*.com、stun.*.*）由 ValidAndSplitDomain 自行判定。
+		body := trimmed
+		body = strings.TrimPrefix(body, "+.")
+		body = strings.TrimPrefix(body, "*.")
+		if _, err := trie.ValidAndSplitDomain(body); err != nil {
+			log.Warnln("[APP] 跳过 fake-ip-filter 条目（域名模式非法）: %s", entry)
+			return "", false
+		}
+		return trimmed, true
+	}
+}
+
+// sanitizeNameserverPolicy 过滤 nameserver-policy（及
+// proxy-server-nameserver-policy）：只保留 key 为国内域名 /
+// geosite:cn 类 / 已定义 rule-set，且值含国内/加密 DNS 的条目。
+//
+// 内核结构（parseNameServerPolicy）：map key -> string 或 []string；
+// key 可为 "geosite:cn,private"、"rule-set:a,b"、"+.example.cn"
+// 或逗号分隔的多个域名。混合 key 只保留合格子项并重写，
+// 值只保留国内条目（filterDomestic），过滤后为空的条目整条丢弃。
+func sanitizeNameserverPolicy(raw any, avail geoAvailability, ruleProviders map[string]string) map[string]any {
+	m, ok := raw.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	// 排序保证输出确定性（map 迭代序随机，日志/测试都不好对）。
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		keptKey, ok := filterPolicyKey(k, avail, ruleProviders)
+		if !ok {
+			continue
+		}
+		values, ok := toStringList(m[k])
+		if !ok {
+			// 内核允许值是单个字符串，toStringList 只认列表，这里补上。
+			if s, isStr := m[k].(string); isStr && strings.TrimSpace(s) != "" {
+				values, ok = []string{s}, true
+			}
+		}
+		if !ok {
+			log.Warnln("[APP] 跳过 nameserver-policy 条目（值不是字符串/列表）: %s", k)
+			continue
+		}
+		domestic := filterDomestic(values)
+		if len(domestic) == 0 {
+			log.Infoln("[APP] 跳过 nameserver-policy 条目（无国内/加密 DNS）: %s -> %v", k, values)
+			continue
+		}
+		out[keptKey] = domestic
+	}
+	return out
+}
+
+// filterPolicyKey 判定 nameserver-policy 的 key 是否保留，
+// 返回重写后的 key（混合 key 只留合格子项）。
+func filterPolicyKey(key string, avail geoAvailability, ruleProviders map[string]string) (string, bool) {
+	trimmed := strings.TrimSpace(key)
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.HasPrefix(lower, "geosite:"):
+		if !avail.geoSite {
+			log.Warnln("[APP] 跳过 nameserver-policy 条目（缺 GeoSite.dat）: %s", key)
+			return "", false
+		}
+		// 只保留国内分类：cn / private / geolocation-cn。
+		// geosite:geolocation-!cn 之类指向境外，配国内 DNS 会被污染。
+		var kept []string
+		for _, sub := range strings.Split(trimmed[len("geosite:"):], ",") {
+			sub = strings.TrimSpace(sub)
+			switch strings.ToLower(sub) {
+			case "cn", "private", "geolocation-cn":
+				kept = append(kept, sub)
+			default:
+				log.Infoln("[APP] 跳过 nameserver-policy 的 geosite 子项（非国内分类）: %s", sub)
+			}
+		}
+		if len(kept) == 0 {
+			return "", false
+		}
+		return "geosite:" + strings.Join(kept, ","), true
+	case strings.HasPrefix(lower, "rule-set:"):
+		kept := keptRuleSetNames(trimmed[len("rule-set:"):], ruleProviders, "nameserver-policy 条目")
+		if len(kept) == 0 {
+			return "", false
+		}
+		return "rule-set:" + strings.Join(kept, ","), true
+	default:
+		// 普通域名 key（可逗号分隔多个）：只保留国内域名，
+		// 且域名模式必须合法（非法 key 内核 parseNameServerPolicy 拒收）。
+		var kept []string
+		for _, sub := range strings.Split(trimmed, ",") {
+			sub = strings.TrimSpace(sub)
+			body := strings.TrimPrefix(sub, "+.")
+			body = strings.TrimPrefix(body, "*.")
+			if _, err := trie.ValidAndSplitDomain(body); err != nil {
+				log.Warnln("[APP] 跳过 nameserver-policy 子项（域名模式非法）: %s", sub)
+				continue
+			}
+			if !isDomesticDomain(body) {
+				log.Infoln("[APP] 跳过 nameserver-policy 子项（非国内域名）: %s", sub)
+				continue
+			}
+			kept = append(kept, sub)
+		}
+		if len(kept) == 0 {
+			return "", false
+		}
+		return strings.Join(kept, ","), true
+	}
+}
+
+// isDomesticDomain 判断普通域名是否国内：.cn 后缀（含 com.cn 等）
+// 与局域网/localhost。境外域名配国内 DNS 解析会被污染，不保留其 policy；
+// 国内大站的 .com 域名 policy 丢了也无妨——基础 nameserver 本就是国内 DNS。
+func isDomesticDomain(domain string) bool {
+	lower := strings.ToLower(strings.TrimSpace(domain))
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") ||
+		strings.HasSuffix(lower, ".lan") || strings.HasSuffix(lower, ".local") {
+		return true
+	}
+	return lower == "cn" || strings.HasSuffix(lower, ".cn")
+}
+
 func toStringList(v any) ([]string, bool) {
 	arr, ok := v.([]any)
 	if !ok {
+		// sanitizeDNS 内部合并时列表可能是 []string（如已处理过的配置），一并认。
+		if strs, ok := v.([]string); ok {
+			return strs, len(strs) > 0
+		}
 		return nil, false
 	}
 	out := make([]string, 0, len(arr))
@@ -547,21 +1026,60 @@ func toStringList(v any) ([]string, bool) {
 	return out, len(out) > 0
 }
 
-// filterDomestic 只保留可直连的国内公共 DNS。
+// domesticDNSHosts 可直连的国内公共 DNS 主机（IP 与 DoH/DoT 域名）。
+var domesticDNSHosts = map[string]bool{
+	// 明文 IP
+	"223.5.5.5": true, "223.6.6.6": true, // 阿里
+	"119.29.29.29": true, "182.254.116.116": true, // 腾讯 DNSPod
+	"114.114.114.114": true, "114.114.115.115": true, // 114
+	"180.76.76.76": true,                    // 百度
+	"1.2.4.8":      true, "210.2.4.8": true, // CNNIC
+	// 加密 DNS 域名（DoH/DoT/DoQ 的 host）
+	"dns.alidns.com": true, // 阿里 DoH/DoT
+	"doh.pub":        true, // 腾讯 DoH
+	"dot.pub":        true, // 腾讯 DoT
+	"dns.pub":        true, // 腾讯
+}
+
+// filterDomestic 只保留可直连的国内公共 DNS（含国内 DoH/DoT）。
+// 条目可带 scheme/路径/端口/fragment，如
+// https://dns.alidns.com/dns-query、tls://dot.pub:853、223.5.5.5:53，
+// 按 host 判定，保留原文。
 func filterDomestic(list []string) []string {
-	domestic := map[string]bool{
-		"223.5.5.5": true, "223.6.6.6": true,
-		"119.29.29.29": true, "182.254.116.116": true,
-		"114.114.114.114": true, "114.114.115.115": true,
-		"180.76.76.76": true, "1.2.4.8": true, "210.2.4.8": true,
-	}
 	out := make([]string, 0, len(list))
 	for _, s := range list {
-		if domestic[s] {
+		if domesticDNSHosts[dnsEntryHost(s)] {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// dnsEntryHost 提取 nameserver 条目的 host（小写、去尾点）。
+// 形如 [scheme://]host[:port][/path][#参数]；解析不出返回空串（判为非国内）。
+func dnsEntryHost(entry string) string {
+	s := strings.TrimSpace(entry)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil || u.Host == "" {
+			return ""
+		}
+		return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	}
+	// 无 scheme：先砍路径与 fragment，再砍端口。
+	if i := strings.IndexAny(s, "/#?"); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.LastIndex(s, ":"); i >= 0 {
+		// 单个冒号才当端口分隔；多个冒号是裸 IPv6，原样返回（不在国内表里）。
+		if strings.Count(s, ":") == 1 {
+			s = s[:i]
+		}
+	}
+	return strings.TrimSuffix(strings.ToLower(s), ".")
 }
 
 // defaultGroupName 取一个可用的分组名：优先「节点选择」，否则第一个分组。
@@ -607,7 +1125,7 @@ func ensureGroups(doc map[string]any) {
 			map[string]any{
 				"name":     "自动选择",
 				"type":     "url-test",
-				"url":      testURL,
+				"url":      effectiveTestURL(),
 				"interval": 300,
 				"proxies":  refs,
 			},
@@ -724,10 +1242,10 @@ func Home() string {
 // url-test 抱着死节点不放，首包必然 i/o timeout（用户表现：连着的，
 // 过一会儿打开外网 App 显示「连接中」，几秒后才刷出来）。
 //
-// 这里统一：lazy 关掉、interval 收到 120 秒内、timeout 收到 3 秒、
-// url-test 补 tolerance，让选择器始终跟着节点真实质量走。
-// 注意 url 不再擅自升 HTTPS —— 实测 gstatic 的 HTTPS 反而慢到 6 秒、
-// 甚至 SSL_ERROR_SYSCALL，而 apple 的 HTTP 稳定 0.1 秒。
+// 这里统一：lazy 关掉、interval 收到 120 秒内、timeout 统一 5000ms、
+// url 统一为 effectiveTestURL()（App 可配，默认 gstatic generate_204）、
+// url-test 补 tolerance，让选择器始终跟着节点真实质量走，
+// 且各组延迟口径一致（配合 unified-delay）。
 func sanitizeGroups(doc map[string]any) {
 	if groups, ok := doc["proxy-groups"].([]any); ok {
 		for _, g := range groups {
@@ -750,10 +1268,15 @@ func sanitizeGroups(doc map[string]any) {
 // sanitizeHealthCheck 收敛单个健康检查块：
 // 分组把 url/interval 平铺在组对象上，provider 嵌在 health-check 下，两者结构同形。
 func sanitizeHealthCheck(m map[string]any) {
-	// 只处理确实要探测的组，select 这类没有 url 的不动。
+	// 只处理确实要探测的块：url-test/fallback/load-balance 分组，
+	// 以及无 type 的 provider health-check 块。select/relay 等
+	// 不探测的组即使带了 url 也不动。
 	typ, _ := m["type"].(string)
-	lower := strings.ToLower(typ)
+	lower := strings.ToLower(strings.TrimSpace(typ))
 	probe := lower == "url-test" || lower == "fallback" || lower == "load-balance"
+	if lower != "" && !probe {
+		return
+	}
 	if _, hasURL := m["url"]; !hasURL && !probe {
 		return
 	}
@@ -766,9 +1289,8 @@ func sanitizeHealthCheck(m map[string]any) {
 	// 空闲一段时间后，节点存活状态全部过期，url-test 仍抱着早就死了的节点；
 	// 用户回来时首包发往死节点 → dial tcp ...: i/o timeout → 几秒后才切走。
 	// 关掉 lazy 让健康检查照常跑，节点状态始终是新的。
-	if probe {
-		m["lazy"] = false
-	}
+	// provider health-check 同样默认 lazy，一并关。
+	m["lazy"] = false
 
 	// interval 收敛到 [60, 120] 秒。86400 那种一天一次等于永不重测；
 	// 原来放到 300 秒，切网络后死节点要挂 5 分钟才被踢掉，太久。
@@ -782,20 +1304,15 @@ func sanitizeHealthCheck(m map[string]any) {
 		m["interval"] = 120
 	}
 
-	// 测速超时显式收紧到 3 秒。内核默认 5000ms，死节点要 5 秒才判失败，
-	// 期间连接一直挂着 —— 用户感知就是「一直连接中」。
-	if probe {
-		if tv, ok := asInt(m["timeout"]); !ok || tv <= 0 || tv > 3000 {
-			m["timeout"] = 3000
-		}
-	}
+	// 测速超时统一 5000ms：太短会把慢但能用的节点误判 dead
+	// （unified-delay 测完整 HTTP 往返，跨境首包本就可能超 3 秒），
+	// 太长则死节点迟迟不被踢。分组与 provider health-check 同口径。
+	m["timeout"] = 5000
 
-	// 不再擅自把 http:// 测速地址升级成 https://。
-	// 实测（本机经内核 mixed 端口，HEAD 各 3 次）：
-	//     apple   HTTP  -> 200  0.10~0.12s   稳定最快
-	//     gstatic HTTP  -> 204  0.23~1.03s
-	//     gstatic HTTPS -> 204  6.06s / 一次 SSL_ERROR_SYSCALL
-	// 盲目升 HTTPS 反而把能用的地址改慢甚至改坏，所以保留原样。
+	// 测速 URL 统一覆盖为 App 配置值（空 = 默认 gstatic generate_204）：
+	// 订阅自带 URL 五花八门（有的已被劫持/下线），各组口径不一时
+	// 延迟数字不可比，url-test 选出的「最快」没有意义。
+	m["url"] = effectiveTestURL()
 
 	// url-test 补 tolerance，延迟小幅抖动时不至于频繁切换节点。
 	if lower == "url-test" {

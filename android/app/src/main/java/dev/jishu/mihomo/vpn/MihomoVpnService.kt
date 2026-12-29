@@ -3,12 +3,12 @@ package dev.jishu.mihomo.vpn
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -37,6 +37,7 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * VPN 前台服务：本 App 唯一「建网」的地方。
@@ -59,6 +60,19 @@ class MihomoVpnService : VpnService() {
 
     /** 去抖用的重建任务：换网回调会连着来好几次 */
     private var rebuildJob: Job? = null
+
+    /**
+     * 重建失败后的退避重试任务。
+     *
+     * 自动重建（换网 / 健康检查）单次失败不立刻 stopSelf：失败多半是
+     * 新网络还没完全就绪、TUN fd 还没释放干净这类瞬时问题，
+     * 等几秒重试大概率就好。用户主动断开 / 取消 / 重新连接时必须取消它，
+     * 否则「点了断开，几秒后隧道自己回来」。
+     */
+    private var rebuildRetryJob: Job? = null
+
+    /** 上次让内核归还内存的时刻，onTrimMemory 去抖用（系统会连着发好几档） */
+    private val lastTrimAt = AtomicLong(0L)
 
     /**
      * 代理链路健康检查任务。活在服务自己的 scope 里，不在 ViewModel 里。
@@ -86,6 +100,10 @@ class MihomoVpnService : VpnService() {
         .readTimeout(4, TimeUnit.SECONDS)
         .callTimeout(9, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
+        // 不跟随重定向：探测目标 generate_204 本就直接回 204，
+        // 若被中间层（机场劫持 / captive portal）302 到别处，
+        // 跟过去拿到 200 会误判链路健康。3xx 就该算探测失败。
+        .followRedirects(false)
         .build()
 
 
@@ -119,6 +137,8 @@ class MihomoVpnService : VpnService() {
                 shuttingDown = true
                 rebuildJob?.cancel()
                 rebuildJob = null
+                rebuildRetryJob?.cancel()
+                rebuildRetryJob = null
                 stopHealthWatch()
                 scope.launch { shutdown() }
                 return START_NOT_STICKY
@@ -126,6 +146,8 @@ class MihomoVpnService : VpnService() {
             ACTION_CANCEL -> {
                 // 连接尚未建立就被取消：直接收尾，不建 TUN
                 shuttingDown = true
+                rebuildRetryJob?.cancel()
+                rebuildRetryJob = null
                 stopHealthWatch()
                 scope.launch {
                     synchronized(tunnelLock) {
@@ -146,8 +168,11 @@ class MihomoVpnService : VpnService() {
                 return START_STICKY
             }
         }
-        // 新的启动请求（含 START_STICKY 被系统重启）：清掉上一轮的断开标记
+        // 新的启动请求（含 START_STICKY 被系统重启）：清掉上一轮的断开标记。
+        // 旧的重建重试作废：这次启动本身就是要建隧道，别让重试再插一脚
         shuttingDown = false
+        rebuildRetryJob?.cancel()
+        rebuildRetryJob = null
         startForegroundCompat()
         // 这次启动算不算「用户刚连上」：
         //  - 系统 START_STICKY 重启（intent 为 null）：隧道本来就在，接着算，不清零；
@@ -162,12 +187,16 @@ class MihomoVpnService : VpnService() {
      * @param userInitiated true = 用户主动连上（新会话，重置「已运行」计时）；
      *   false = 自动重建 / 内部重启（接着算，不清零）。
      *   故意不给默认值：两个调用点必须自己想清楚属于哪一种。
+     * @param fromRebuild true = 自动重建路径。失败时不 stopForeground/stopSelf，
+     *   保留前台服务让 rebuildTunnel 退避重试；用户主动连接失败则照旧收尾，
+     *   把错误明确还给用户，而不是挂着一个「重连中」的僵尸服务。
+     * @return 是否建网成功（提前返回也算 false，调用方结合 shuttingDown 判断）
      */
-    private fun runTunnel(userInitiated: Boolean) {
+    private fun runTunnel(userInitiated: Boolean, fromRebuild: Boolean = false): Boolean {
         // 整段加锁：和 shutdown()/rebuildTunnel() 串行。
         // 否则「断开」和「换网重建」并发时，一边刚拆完另一边又把 TUN 建回来。
         synchronized(tunnelLock) {
-        if (shuttingDown || active) return
+        if (shuttingDown || active) return false
         // 先置位，再干活：这样 ViewModel 的 preloadCore / reloadWithoutTun
         // 在整个建网过程中都不会插进来写无 TUN 配置
         starting = true
@@ -180,8 +209,11 @@ class MihomoVpnService : VpnService() {
             prefs.controllerPort = port
             controllerPort = port
 
-            // 分流在系统层做（见 buildTun），这里把名单一并传进去
-            val pfd = buildTun(prefs.mtu, prefs.splitMode, splitPackages(prefs.splitPackages))
+            // 分流在系统层做（见 buildTun），这里把名单一并传进去；
+            // IPv6 开关同样在系统层决定加不加 v6 地址/路由/DNS
+            val pfd = buildTun(
+                prefs.mtu, prefs.splitMode, splitPackages(prefs.splitPackages), prefs.allowIpv6,
+            )
 
             // 关键：detachFd() 把 fd 的所有权移交给 native，ParcelFileDescriptor 不再管它。
             //
@@ -200,8 +232,12 @@ class MihomoVpnService : VpnService() {
             detachedTunFd = fd
 
             Core.init(homeDirOf(this))
+            // 每次建隧道都把日志级别同步进内核：进程被杀后 START_STICKY
+            // 拉起服务时没人再调 setLogLevel，不同步就一直是内核默认值，
+            // 用户在设置里选的级别形同虚设
+            Core.setLogLevel(prefs.logLevel)
             Core.startLog(java.io.File(homeDirOf(this), "core.log").absolutePath)
-            Core.loadWithDns(
+            Core.loadConfigured(
                 config.absolutePath,
                 fd,
                 prefs.tunStack,
@@ -215,6 +251,8 @@ class MihomoVpnService : VpnService() {
                 prefs.mode,
                 prefs.dnsPreset,
                 prefs.mixedPort,
+                prefs.allowIpv6,
+                prefs.testUrl,
             )
 
             // hub.ApplyConfig 是异步的：TUN 起不来时内核只在自己日志里记 error，
@@ -243,6 +281,7 @@ class MihomoVpnService : VpnService() {
             attachUnderlyingNetwork()
             startNetworkWatch()
             startHealthWatch()
+            return true
         } catch (t: Throwable) {
             active = false
             runCatching { Core.stop() }
@@ -256,8 +295,17 @@ class MihomoVpnService : VpnService() {
             } else {
                 Log.i(TAG, "tunnel start aborted by user")
             }
+            if (fromRebuild && !shuttingDown) {
+                // 自动重建单次失败：不撤前台、不 stopSelf。
+                // 失败原因多半是瞬时的（新网络未就绪 / 旧 TUN 未释放干净），
+                // 保留服务让 rebuildTunnel 退避重试；重试耗尽才由它收尾。
+                // 之前这里无条件 stopSelf，一次抖动就把整条隧道判死刑。
+                notify("重连失败，稍后重试")
+                return false
+            }
             stopForegroundCompat()
             stopSelf()
+            return false
         } finally {
             starting = false
         }
@@ -320,14 +368,22 @@ class MihomoVpnService : VpnService() {
      * 用 addAllowedApplication / addDisallowedApplication 让系统层面就只把
      * 目标应用的流量路由进 TUN，其余应用完全不受影响。
      */
-    private fun buildTun(mtu: Int, splitMode: String, packages: List<String>): ParcelFileDescriptor {
-        // 对齐 ClashMetaForAndroid / FlClash 的通用默认（allowIpv6=false、
-        // bypassPrivateNetwork=true、allowBypass=true），之前无条件加 IPv6
-        // 地址 + ::/0 路由 + v6 DNS 是自创组合：内核 dns.ipv6=false 不解析
-        // AAAA，但 App 自己拿到 v6 地址（直连 IP / HTTPDNS）后会把 v6 流量
-        // 灌进 TUN，内核只能 DIRECT 拨号、底层网络无 v6 时就挂着重试，
-        // 表现为国内 App 连接小流量堆积。CMFA/FlClash 默认干脆不接管 v6，
-        // v6 流量走系统默认网络，fake-ip 只管 v4。
+    private fun buildTun(
+        mtu: Int,
+        splitMode: String,
+        packages: List<String>,
+        allowIpv6: Boolean,
+    ): ParcelFileDescriptor {
+        // 默认对齐 ClashMetaForAndroid / FlClash（allowIpv6=false、
+        // bypassPrivateNetwork=true、allowBypass=true）：不接管 v6 时
+        // v6 流量走系统默认网络，fake-ip 只管 v4。之前无条件加 IPv6
+        // 地址 + ::/0 路由 + v6 DNS、内核 dns.ipv6 却关着，是自创组合：
+        // App 自己拿到 v6 地址（直连 IP / HTTPDNS）后把 v6 流量灌进 TUN，
+        // 内核只能 DIRECT 拨号、底层网络无 v6 时就挂着重试，
+        // 表现为国内 App 连接小流量堆积。
+        // 现在 v6 由设置开关控制，且与内核侧同步（Core.setAllowIpv6，
+        // 在 loadConfigured 里装载前设入）：开则 TUN 与内核一起接管，
+        // 关则两边都不碰，不再出现一边开一边关。
         val builder = Builder()
             .setSession("Chuanyun")
             .setMtu(mtu)
@@ -338,6 +394,18 @@ class MihomoVpnService : VpnService() {
             // 银行/政务类 App 检测到 VPN 会拒绝联网，allowBypass 是它们
             // 能自己走直连的前提；不影响普通流量，仍全部进 TUN。
             .allowBypass()
+
+        if (allowIpv6) {
+            // 接管 IPv6：地址 + ::/0 全量路由 + v6 fake-ip DNS 三件套缺一不可。
+            // 只加地址不加路由，v6 流量根本不进 TUN；只加路由不加 DNS，
+            // AAAA 查询走 v4 DNS 拿到真 v6 地址后直连，绕过规则。
+            // 注：v6 私网/链路本地段也一并进 TUN（不做 v4 那套 bypass 表），
+            // 与 CMFA 开 allowIpv6 时的行为一致，内核规则负责放行私网。
+            builder.addAddress(GATEWAY_V6, 126)
+                .addRoute("::", 0)
+                .addDnsServer(DNS_V6)
+            Log.i(TAG, "TUN 接管 IPv6（::/0 + v6 DNS）")
+        }
 
         // 私网 bypass：不加 0.0.0.0/0 全量路由，改加 CMFA 的显式公网
         // 路由表（bypass_private_route，排除 10/8、172.16/12、192.168/16、
@@ -404,6 +472,8 @@ class MihomoVpnService : VpnService() {
         shuttingDown = true
         rebuildJob?.cancel()
         rebuildJob = null
+        rebuildRetryJob?.cancel()
+        rebuildRetryJob = null
         stopHealthWatch()
 
         // 锁内拆网：避免和正在跑的 runTunnel()/rebuildTunnel() 交叉，
@@ -424,7 +494,7 @@ class MihomoVpnService : VpnService() {
                 val config = ConfigStore(this@MihomoVpnService).ensureRuntimeConfig()
                 val port = if (prefs.controllerPort > 0) prefs.controllerPort else PortPicker.pick()
                 controllerPort = port
-                Core.loadWithDns(
+                Core.loadConfigured(
                     config.absolutePath,
                     0,
                     prefs.tunStack,
@@ -436,6 +506,8 @@ class MihomoVpnService : VpnService() {
                     prefs.mode,
                     prefs.dnsPreset,
                     prefs.mixedPort,
+                    prefs.allowIpv6,
+                    prefs.testUrl,
                 )
             }.onFailure {
                 Log.w(TAG, "降级为无 TUN 模式失败，直接停内核", it)
@@ -459,10 +531,43 @@ class MihomoVpnService : VpnService() {
         shuttingDown = true
         starting = false
         active = false
+        rebuildRetryJob?.cancel()
+        rebuildRetryJob = null
         stopHealthWatch()
         stopNetworkWatch()
         scope.cancel()
         super.onDestroy()
+    }
+
+    /**
+     * 系统内存吃紧时让 Go 内核主动归还内存。
+     *
+     * Go 堆 + geo 数据 + 连接表是进程里的大户，国产 ROM 后台回收时
+     * 前台服务进程也可能被 LMK 直接杀掉，隧道无声断开、通知消失。
+     * 收到 trim 信号主动 GC 并把空闲堆还给系统，能明显降低被杀概率。
+     * 只处理 RUNNING_LOW 及更严重的档位（RUNNING_CRITICAL / UI_HIDDEN /
+     * BACKGROUND…）：RUNNING_MODERATE 只是轻提醒，不值得惊动运行时。
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) trimCoreMemory()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimCoreMemory()
+    }
+
+    /** 去抖后在 IO 线程调内核归还内存：trim 信号会连着来好几档，别反复 GC。 */
+    private fun trimCoreMemory() {
+        // 内核没装载（进程刚起还没 preload）就别碰 Go 运行时，没东西可归还
+        if (!Core.loaded) return
+        val now = System.currentTimeMillis()
+        val last = lastTrimAt.get()
+        if (now - last < TRIM_DEBOUNCE_MS) return
+        if (!lastTrimAt.compareAndSet(last, now)) return
+        Log.i(TAG, "系统内存吃紧，让内核归还内存")
+        scope.launch { Core.trimMemory() }
     }
 
     /* ---------- 底层网络跟随（换网自愈） ---------- */
@@ -498,7 +603,7 @@ class MihomoVpnService : VpnService() {
     }
 
     /**
-     * 监听底层网络变化。手机换网（蜂窝重注册 / Wi-Fi↔蜂窝 / 夜间省电后重置）
+     * 监听默认网络变化。手机换网（蜂窝重注册 / Wi-Fi↔蜂窝 / 夜间省电后重置）
      * 时自动重建一次隧道。
      *
      * 为什么必须做：内核出站 socket 在换网后还粘在旧网卡上，DNS 和代理全部超时，
@@ -507,8 +612,16 @@ class MihomoVpnService : VpnService() {
      *   write udp 198.18.0.1:42729->119.29.29.29:53: operation not permitted
      *   dial tcp 209.9.201.117:443: i/o timeout（整屏如此）
      *
-     * 注意要过滤掉 VPN 自身的网络：VPN 起来后系统默认网络就是 VPN，
-     * 不过滤会自己触发自己，无限重建。
+     * 只监听默认网络（registerDefaultNetworkCallback），不监听所有带
+     * INTERNET 能力的网络：之前任何一张非 VPN 网络 onAvailable 都触发
+     * 重建，Wi-Fi 扫描到新热点、副卡注册、未验证网络出现这类
+     * 「出站路径根本没变」的事也会把隧道拆了重建，白断一次网。
+     * 只有系统默认网络真正切换，出站 socket 才需要跟随。
+     *
+     * 仍要过滤 VPN 自身的网络：VPN 起来后默认网络可能报成 VPN 本身，
+     * 不过滤会自己触发自己，无限重建。同一个网络重复回调也不算变化。
+     * 注册后系统会立刻回调一次当前默认网络：与 attachUnderlyingNetwork
+     * 绑的是同一张就被同网判断挡掉，不会白重建。
      */
     private fun startNetworkWatch() {
         if (networkCallback != null) return
@@ -520,26 +633,24 @@ class MihomoVpnService : VpnService() {
                 val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
                 if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
                 if (network == underlyingNetwork) return
-                scheduleRebuild("新网络可用")
+                scheduleRebuild("默认网络变化")
             }
 
             override fun onLost(network: Network) {
                 if (network != underlyingNetwork) return
-                // 原网络没了：只清掉记录，不立刻重建 —— 这时候还没有新网络可用，
-                // 重建出来的隧道也出不去。等新网络 onAvailable 再重建
+                // 原默认网络没了：只清掉记录，不立刻重建 —— 这时候还没有
+                // 新默认网络，重建出来的隧道也出不去。等新默认网络
+                // onAvailable 再重建
                 underlyingNetwork = null
-                Log.i(TAG, "底层网络断开，等新网络可用再重建")
+                Log.i(TAG, "底层网络断开，等新默认网络可用再重建")
             }
         }
-        val req = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-        runCatching { cm.registerNetworkCallback(req, cb) }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
             .onSuccess {
                 networkCallback = cb
-                Log.i(TAG, "开始监听底层网络变化")
+                Log.i(TAG, "开始监听默认网络变化")
             }
-            .onFailure { Log.w(TAG, "注册网络回调失败", it) }
+            .onFailure { Log.w(TAG, "注册默认网络回调失败", it) }
     }
 
     private fun stopNetworkWatch() {
@@ -564,26 +675,53 @@ class MihomoVpnService : VpnService() {
      *
      * 不走「stop/start 服务」那条路：stopSelf 之后本实例的 scope 会被 cancel，
      * 延迟里等待的协程直接被取消，重启就断了。原地重载不依赖服务实例存活。
+     *
+     * @param attempt 第几次重试（0 = 首次重建）。失败后按
+     *   [REBUILD_RETRY_DELAYS_MS] 退避重试，重试耗尽才撤前台、stopSelf。
      */
-    private fun rebuildTunnel(reason: String) {
-        if (shuttingDown || !active || starting) return
-        synchronized(tunnelLock) {
-            if (shuttingDown || !active || starting) return
+    private fun rebuildTunnel(reason: String, attempt: Int = 0) {
+        val built = synchronized(tunnelLock) {
+            // 无事可做时返回 true 表示「不用安排重试」：
+            //  - 正在断开 / 正在建网：别和用户操作抢；
+            //  - 首次重建但隧道已不在（健康检查与断开竞态）：没什么可重建的；
+            //  - 重试等待期间隧道已被别的路径（手动连接等）建好：目标已达成。
+            if (shuttingDown || starting) return@synchronized true
+            if (!active && attempt == 0) return@synchronized true
+            if (active && attempt > 0) return@synchronized true
             // 先置 starting，挡住 ViewModel 在建网期间写「无 TUN 配置」把隧道覆盖掉。
             // 中间不留空窗：否则别的协程可能趁机插进来写配置。
             starting = true
             active = false
-            Log.i(TAG, "重建隧道（$reason）")
+            Log.i(TAG, "重建隧道（$reason，第 ${attempt + 1} 次尝试）")
             notify("重连中")
             runCatching { Core.stop() }
                 .onFailure { Log.w(TAG, "重建前停内核失败", it) }
-            // 自动重建不算新会话：不刷新 lastStartAt，用户的「已运行」接着涨
-            runTunnel(userInitiated = false)
+            // 自动重建不算新会话：不刷新 lastStartAt，用户的「已运行」接着涨。
+            // fromRebuild=true：单次失败不 stopSelf，留给下面的退避重试
+            val ok = runTunnel(userInitiated = false, fromRebuild = true)
             // runTunnel 是同步的：返回就代表这轮建网结束了。
             // 它提前返回（比如期间用户点了断开）时 starting 会悬在 true，
             // 那样 ViewModel 的 preloadCore / reloadWithoutTun 会永远被挡在门外 ——
             // 所以这里兜底复位。
             starting = false
+            ok
+        }
+        if (built || shuttingDown) return
+        if (attempt >= REBUILD_RETRY_DELAYS_MS.size) {
+            // 重试耗尽：这才撤前台、停服务，把失败明确暴露出来，
+            // 而不是挂着「重连中」无限重试耗电。lastError 已由 runTunnel 写好
+            Log.e(TAG, "重建隧道连续失败 ${attempt + 1} 次，停止服务")
+            stopForegroundCompat()
+            stopSelf()
+            return
+        }
+        val delayMs = REBUILD_RETRY_DELAYS_MS[attempt]
+        Log.w(TAG, "重建隧道失败，${delayMs / 1000} 秒后重试")
+        rebuildRetryJob?.cancel()
+        rebuildRetryJob = scope.launch {
+            delay(delayMs)
+            // 等待期间用户断开/取消会取消这个 job 并置 shuttingDown，双保险
+            if (!shuttingDown) rebuildTunnel(reason, attempt + 1)
         }
     }
 
@@ -623,6 +761,14 @@ class MihomoVpnService : VpnService() {
 
     private suspend fun chargeHealthCheck() = withContext(Dispatchers.IO) {
         if (shuttingDown || !active || starting) {
+            healthFailures = 0
+            return@withContext
+        }
+        // 直连模式跳过探测：流量本来就全部 DIRECT，探 gstatic 测的是
+        // 本机直连通不通（国内直连 gstatic 经常就是不通），失败了重建隧道
+        // 也改变不了什么，只会白白拆建。直连模式下隧道本身坏了
+        // 由换网回调与用户手动重连兜底。
+        if (Prefs(this@MihomoVpnService).mode == "direct") {
             healthFailures = 0
             return@withContext
         }
@@ -678,7 +824,11 @@ class MihomoVpnService : VpnService() {
         // newBuilder 共享基础客户端的连接池/线程池，只换代理；
         // 超时（含 callTimeout 总上限）都在 healthHttp 上统一配
         val client = healthHttp.newBuilder().proxy(proxy).build()
-        return client.newCall(Request.Builder().url(HEALTH_TEST_URL).head().build()).execute().use { resp ->
+        // 用 GET 不用 HEAD：不少节点/中间层对 HEAD 的处理与 GET 不一致
+        // （直接回 405 或挂着不回），会把好链路误判成死了。
+        // generate_204 的响应体为空，GET 也不多花流量。
+        // healthHttp 已关重定向跟随：3xx 在这里算失败（见 healthHttp 注释）。
+        return client.newCall(Request.Builder().url(HEALTH_TEST_URL).build()).execute().use { resp ->
             resp.isSuccessful
         }
     }
@@ -725,6 +875,12 @@ class MihomoVpnService : VpnService() {
             .setOngoing(true)
             .setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            // 标明这是前台服务通知，并要求立即展示：
+            // Android 12+ 默认会把 FGS 通知延迟最多 10 秒才显示，
+            // 用户点了连接却看不到状态、以为没连上；SERVICE 类别也让
+            // 系统在通知排序/回收时正确对待它
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
             .addAction(0, getString(R.string.notification_stop), stop)
             .build()
@@ -747,13 +903,23 @@ class MihomoVpnService : VpnService() {
         /** 换网回调连着来好几次（onAvailable + onCapabilitiesChanged），等它安静这么久再重建 */
         private const val REBUILD_DEBOUNCE_MS = 1200L
 
+        /**
+         * 自动重建失败后的重试等待（首次失败等 5 秒，之后 15 / 30 秒，
+         * 共重试 3 次）。太密会撞上新网络未就绪的窗口连环失败，
+         * 太疏用户要对着「重连中」等太久；耗尽后停服务暴露错误。
+         */
+        private val REBUILD_RETRY_DELAYS_MS = listOf(5_000L, 15_000L, 30_000L)
+
+        /** onTrimMemory 去抖：系统内存吃紧时会连着发好几档，10 秒内只归还一次 */
+        private const val TRIM_DEBOUNCE_MS = 10_000L
+
         /** 健康检查间隔：太密白耗电耗流量，太疏断网后要等很久才自愈 */
         private const val HEALTH_INTERVAL_MS = 30_000L
 
         /** 连续探测失败几次才重建：一次失败可能是偶发抖动，别急着拆隧道 */
         private const val HEALTH_FAIL_THRESHOLD = 2
 
-        private const val HEALTH_TEST_URL = "https://www.gstatic.com/generate_204"
+        private const val HEALTH_TEST_URL = "http://www.gstatic.com/generate_204"
 
         const val ACTION_START = "dev.jishu.mihomo.action.START"
         const val ACTION_STOP = "dev.jishu.mihomo.action.STOP"
@@ -776,13 +942,10 @@ class MihomoVpnService : VpnService() {
         private const val GATEWAY_V4 = "198.18.0.1"
         private const val DNS_V4 = "198.18.0.2"
 
-        // IPv6 地址/DNS 常量保留备用：当前对齐 CMFA allowIpv6=false
-        // 默认不接管 v6（理由见 buildTun）。将来做「允许 IPv6」开关时，
-        // 打开即 addAddress(GATEWAY_V6, 126) + v6 路由 + addDnsServer(DNS_V6)，
-        // 且必须同步把内核 dns.ipv6 打开，两边不一致正是这次的 bug。
-        @Suppress("unused")
+        // IPv6 TUN 地址/DNS（CMFA 同款 ULA 段）。仅在用户打开
+        // 「允许 IPv6」时由 buildTun 加上，且内核 dns.ipv6 同步打开
+        // （Core.setAllowIpv6），两边不一致正是之前的 bug。
         private const val GATEWAY_V6 = "fdfe:dcba:9876::1"
-        @Suppress("unused")
         private const val DNS_V6 = "fdfe:dcba:9876::2"
 
         /**

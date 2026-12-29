@@ -29,6 +29,17 @@ class BackoffTest {
     }
 
     @Test
+    fun `日志断流重连退避 1 2 5 10 秒封顶`() {
+        assertEquals(1_000L, logReconnectDelayMs(0))
+        assertEquals(2_000L, logReconnectDelayMs(1))
+        assertEquals(5_000L, logReconnectDelayMs(2))
+        assertEquals(10_000L, logReconnectDelayMs(3))
+        assertEquals(10_000L, logReconnectDelayMs(99))
+        // 负数按第一次断流处理，别返回 0 导致忙等重连
+        assertEquals(1_000L, logReconnectDelayMs(-1))
+    }
+
+    @Test
     fun `退避单调不减且始终有下限`() {
         var prev = 0L
         for (level in 0..8) {

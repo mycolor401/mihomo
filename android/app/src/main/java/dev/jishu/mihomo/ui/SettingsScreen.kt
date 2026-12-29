@@ -57,6 +57,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.jishu.mihomo.data.AppViewModel
 import dev.jishu.mihomo.data.ProfileMeta
+import dev.jishu.mihomo.data.TEST_URL_OPTIONS
 import dev.jishu.mihomo.data.UiState
 import dev.jishu.mihomo.data.UpdateChecker
 import dev.jishu.mihomo.data.formatBytes
@@ -108,6 +109,11 @@ fun SettingsScreen(
     var alwaysOn by remember { mutableStateOf(vm.isAlwaysOnVpn()) }
     var blockNoVpn by remember { mutableStateOf(vm.isBlockNoVpn()) }
     var batteryExempt by remember { mutableStateOf(vm.isIgnoringBatteryOptimizations()) }
+    // IPv6 / 测速地址用本地状态持有：vm.allowIpv6 / vm.testUrl 是直读 prefs 的
+    // getter，改完不会自己触发重组，开关会先弹回去、等下一轮轮询才刷新。
+    // 本地状态先行更新、再写 vm，视觉上立刻生效；页面重建时从 vm 重新读。
+    var allowIpv6 by remember { mutableStateOf(vm.allowIpv6) }
+    var testUrl by remember { mutableStateOf(vm.testUrl) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, vm) {
         val observer = LifecycleEventObserver { _, event ->
@@ -289,7 +295,7 @@ fun SettingsScreen(
                 GlassCard(corner = GroupCorner) {
                     SettingsCollapsibleHeader(
                         title = "高级设置",
-                        subtitle = if (advancedOpen) "点击收起" else "TUN 栈 · MTU · DNS · 端口，一般不需要改",
+                        subtitle = if (advancedOpen) "点击收起" else "TUN 栈 · MTU · DNS · IPv6 · 测速 · 端口，一般不需要改",
                         expanded = advancedOpen,
                         onClick = { advancedOpen = !advancedOpen },
                     )
@@ -344,6 +350,32 @@ fun SettingsScreen(
                                 options = listOf("system" to "明文", "doh" to "DoH 加密"),
                                 selected = vm.dnsPreset,
                                 onSelect = vm::setDnsPreset,
+                            )
+                            SettingsDivider()
+                            SettingsSwitchRow(
+                                title = "允许 IPv6",
+                                subtitle = if (allowIpv6) {
+                                    "已接管 IPv6：TUN 加入 IPv6 地址、::/0 路由与 DNS，内核同步开启。切换会自动重连"
+                                } else {
+                                    "默认关（与 Clash Meta 一致）：不接管 IPv6，v6 流量走系统网络。开启后接管全部 IPv6，切换会自动重连"
+                                },
+                                checked = allowIpv6,
+                                onCheckedChange = { enabled ->
+                                    allowIpv6 = enabled
+                                    vm.setAllowIpv6(enabled)
+                                },
+                            )
+                            SettingsDivider()
+                            SettingChoiceRow(
+                                title = "测速地址",
+                                footer = "默认 gstatic（HTTP 204，免 TLS 握手、延迟更准）。" +
+                                    "手动测速立即生效；内核分组自动测速在下次连接时生效",
+                                options = TEST_URL_OPTIONS,
+                                selected = testUrl,
+                                onSelect = { url ->
+                                    testUrl = url
+                                    vm.setTestUrl(url)
+                                },
                             )
                             SettingsDivider()
                             PortRow(vm = vm)

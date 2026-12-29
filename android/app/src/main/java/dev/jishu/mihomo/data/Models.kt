@@ -34,9 +34,25 @@ object JsonHolder {
 data class ProxyItem(
     val name: String,
     val type: String,
+    /**
+     * 延迟（毫秒）三态：[DELAY_UNTESTED] 未测 / [DELAY_TIMEOUT] 超时（测过但失败，
+     * 且没有可保留的上次有效值）/ >0 有效延迟。
+     * 之前未测和超时都挤在 0 上，界面分不清「没测过」和「测了不通」。
+     */
     val delay: Int,
     val alive: Boolean,
-)
+    /**
+     * 最近一次测速失败、[delay] 保留的是上次有效值。
+     * 界面据此把数字标红：偶发抖动不该把一个好好的延迟数字抹成「超时」，
+     * 但也不能装作什么都没发生。
+     */
+    val delayTimedOut: Boolean = false,
+) {
+    companion object {
+        const val DELAY_UNTESTED = -1
+        const val DELAY_TIMEOUT = 0
+    }
+}
 
 data class ProxyGroup(
     val name: String,

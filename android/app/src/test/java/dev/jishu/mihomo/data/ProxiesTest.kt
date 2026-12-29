@@ -37,7 +37,8 @@ class ProxiesTest {
         assertEquals("HK 01", group.now)
         assertEquals(2, group.items.size)
         assertEquals(98, group.items.first { it.name == "HK 01" }.delay)
-        assertEquals(0, group.items.first { it.name == "JP 01" }.delay)
+        // 没有 history = 未测（-1），和超时（0）分开
+        assertEquals(ProxyItem.DELAY_UNTESTED, group.items.first { it.name == "JP 01" }.delay)
     }
 
     @Test
@@ -69,6 +70,56 @@ class ProxiesTest {
         val item = parseProxies(json).first().items.first { it.name == "A" }
         assertFalse(item.alive)
         assertEquals(120, item.delay)
+        // history 最后一条是成功的：不算「保留值超时」，判死只影响配色
+        assertFalse(item.delayTimedOut)
+    }
+
+    /* ---------- 延迟三态：未测 / 超时 / 有效，失败保留上次有效值 ---------- */
+
+    private fun itemWithHistory(history: String?): ProxyItem {
+        val historyJson = if (history == null) "" else ""","history":$history"""
+        val json = root(
+            """{"proxies":{
+              "组":{"type":"Selector","now":"A","all":["A"]},
+              "A":{"type":"Vmess","alive":true$historyJson}
+            }}""",
+        )
+        return parseProxies(json).first().items.first()
+    }
+
+    @Test
+    fun `未测与超时分开`() {
+        // 没有 history / history 为空 = 未测
+        assertEquals(ProxyItem.DELAY_UNTESTED, itemWithHistory(null).delay)
+        assertEquals(ProxyItem.DELAY_UNTESTED, itemWithHistory("[]").delay)
+        // 测过但从来没成功过 = 超时（0），不是未测
+        val timedOut = itemWithHistory("""[{"delay":0},{"delay":0}]""")
+        assertEquals(ProxyItem.DELAY_TIMEOUT, timedOut.delay)
+        assertFalse(timedOut.delayTimedOut)
+    }
+
+    @Test
+    fun `偶发失败保留上次有效延迟并标记超时`() {
+        val item = itemWithHistory("""[{"delay":210},{"delay":98},{"delay":0}]""")
+        // 显示上次有效值 98，而不是被抹成超时
+        assertEquals(98, item.delay)
+        assertTrue(item.delayTimedOut)
+    }
+
+    @Test
+    fun `失败后又成功则清除超时标记`() {
+        val item = itemWithHistory("""[{"delay":98},{"delay":0},{"delay":130}]""")
+        assertEquals(130, item.delay)
+        assertFalse(item.delayTimedOut)
+    }
+
+    @Test
+    fun `延迟接口返回解析`() {
+        assertEquals(123, parseDelayResponse(root("""{"delay":123}""")))
+        // 失败：内核非 2xx 时 ClashApi.call 给 null；0 不是有效延迟
+        assertEquals(null, parseDelayResponse(null))
+        assertEquals(null, parseDelayResponse(root("""{"delay":0}""")))
+        assertEquals(null, parseDelayResponse(root("""{"message":"timeout"}""")))
     }
 
     @Test
@@ -165,7 +216,10 @@ class ProxiesTest {
     /* ---------- 生效组 / 生效节点 / 组排序 ---------- */
 
     private fun group(name: String, now: String, items: List<String> = emptyList()) =
-        ProxyGroup(name, "Selector", now, items.map { ProxyItem(it, "Shadowsocks", 0, true) })
+        ProxyGroup(
+            name, "Selector", now,
+            items.map { ProxyItem(it, "Shadowsocks", ProxyItem.DELAY_UNTESTED, true) },
+        )
 
     private fun matchRule(proxy: String) = RuleItem("Match", "", proxy)
 

@@ -18,6 +18,27 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_DNS_PRESET, "system") ?: "system"
         set(value) = sp.edit().putString(KEY_DNS_PRESET, value).apply()
 
+    /**
+     * 是否接管 IPv6。默认关，对齐 ClashMetaForAndroid 的 allowIpv6=false：
+     * 关时 TUN 不加 v6 地址/路由/DNS，v6 流量走系统默认网络；
+     * 开时 buildTun 加 GATEWAY_V6 + ::/0 + DNS_V6，且内核 dns.ipv6 同步打开。
+     */
+    var allowIpv6: Boolean
+        get() = sp.getBoolean(KEY_ALLOW_IPV6, false)
+        set(value) = sp.edit().putBoolean(KEY_ALLOW_IPV6, value).apply()
+
+    /**
+     * 测速地址（手动测速与内核分组自动测速共用）。
+     *
+     * 只认 TEST_URL_OPTIONS 里的值：存了个不在选项里的（旧版本残留 / 数据损坏）
+     * 就回落默认，免得测速请求打到一个意料之外的地址上还查不出来。
+     */
+    var testUrl: String
+        get() = sp.getString(KEY_TEST_URL, null)
+            ?.takeIf { stored -> TEST_URL_OPTIONS.any { it.first == stored } }
+            ?: DEFAULT_TEST_URL
+        set(value) = sp.edit().putString(KEY_TEST_URL, value).apply()
+
     /** 内核 HTTP/SOCKS 混合代理端口。默认 7890，可改以避免和 FlClash 等抢端口。 */
     var mixedPort: Int
         get() = sp.getInt(KEY_MIXED_PORT, 7890)
@@ -126,5 +147,23 @@ class Prefs(context: Context) {
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_DNS_PRESET = "dns_preset"
         private const val KEY_MIXED_PORT = "mixed_port"
+        private const val KEY_ALLOW_IPV6 = "allow_ipv6"
+        private const val KEY_TEST_URL = "test_url"
     }
 }
+
+/**
+ * 默认测速地址：gstatic 的 HTTP 204。
+ *
+ * 用 HTTP 而不是 HTTPS：测速测的是节点链路延迟，HTTPS 还要叠一层 TLS 握手
+ * （且握手失败会被误判成节点超时），量出来的数又偏大又不稳。
+ * Clash 系客户端的默认测速地址同样是这个 HTTP 204。
+ */
+const val DEFAULT_TEST_URL = "http://www.gstatic.com/generate_204"
+
+/** 高级设置里可选的测速地址（值 to 展示名），Prefs 只认这里面的值。 */
+val TEST_URL_OPTIONS: List<Pair<String, String>> = listOf(
+    DEFAULT_TEST_URL to "gstatic",
+    "http://cp.cloudflare.com/generate_204" to "Cloudflare",
+    "https://www.gstatic.com/generate_204" to "gstatic HTTPS",
+)
