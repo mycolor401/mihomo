@@ -964,7 +964,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      *  - 分流保持用户当前选择（不动他勾好的应用），只在未设置时给 off
      */
     fun applyAutoConfig() {
-        prefs.tunStack = "mixed"
+        prefs.tunStack = "mips"
         prefs.mtu = 9000
         prefs.logLevel = 3
         prefs.logLevelApi = "info"
@@ -975,7 +975,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update {
             it.copy(
-                importHint = "已应用推荐配置：Mixed 栈 · MTU 9000 · 日志信息级" +
+                importHint = "已应用推荐配置：Mips 栈 · MTU 9000 · 日志信息级" +
                     if (prefs.splitMode != "off") " · 保留当前分流设置" else "",
             )
         }

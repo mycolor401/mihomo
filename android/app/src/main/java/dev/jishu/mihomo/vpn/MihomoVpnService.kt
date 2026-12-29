@@ -321,16 +321,39 @@ class MihomoVpnService : VpnService() {
      * 目标应用的流量路由进 TUN，其余应用完全不受影响。
      */
     private fun buildTun(mtu: Int, splitMode: String, packages: List<String>): ParcelFileDescriptor {
+        // 对齐 ClashMetaForAndroid / FlClash 的通用默认（allowIpv6=false、
+        // bypassPrivateNetwork=true、allowBypass=true），之前无条件加 IPv6
+        // 地址 + ::/0 路由 + v6 DNS 是自创组合：内核 dns.ipv6=false 不解析
+        // AAAA，但 App 自己拿到 v6 地址（直连 IP / HTTPDNS）后会把 v6 流量
+        // 灌进 TUN，内核只能 DIRECT 拨号、底层网络无 v6 时就挂着重试，
+        // 表现为国内 App 连接小流量堆积。CMFA/FlClash 默认干脆不接管 v6，
+        // v6 流量走系统默认网络，fake-ip 只管 v4。
         val builder = Builder()
             .setSession("Chuanyun")
             .setMtu(mtu)
             .addAddress(GATEWAY_V4, 30)
-            .addAddress(GATEWAY_V6, 126)
-            .addRoute("0.0.0.0", 0)
-            .addRoute("::", 0)
             .addDnsServer(DNS_V4)
-            .addDnsServer(DNS_V6)
             .setBlocking(false)
+            // 允许 App 显式绑定物理网络绕过 VPN（CMFA allowBypass 默认开）：
+            // 银行/政务类 App 检测到 VPN 会拒绝联网，allowBypass 是它们
+            // 能自己走直连的前提；不影响普通流量，仍全部进 TUN。
+            .allowBypass()
+
+        // 私网 bypass：不加 0.0.0.0/0 全量路由，改加 CMFA 的显式公网
+        // 路由表（bypass_private_route，排除 10/8、172.16/12、192.168/16、
+        // 169.254/16 等私网/链路本地段）。局域网流量（投屏、NAS、打印机、
+        // 路由器后台）直接走物理网络，不进 TUN 被规则误判。
+        // 与分流模式兼容：路由表对进 TUN 的应用生效，include/exclude
+        // 的应用级过滤在系统层先行，两者正交（CMFA 同样叠加使用）。
+        BYPASS_PRIVATE_ROUTES.forEach { cidr ->
+            val (ip, prefix) = cidr.split("/")
+            builder.addRoute(ip, prefix.toInt())
+        }
+        // fake-ip DNS（198.18.0.2）在保留段里，必须显式加 /32 路由，
+        // 否则 DNS 查询不进 TUN、fake-ip 整体失效。CMFA 同样专门加
+        // TUN_DNS/32。注：198.18 段其实已被上表 196.0.0.0/6 覆盖，
+        // 这里显式写出是防将来改表时把 DNS 一起 bypass 掉。
+        builder.addRoute(DNS_V4, 32)
 
         val targets = packages.filter { it.isNotBlank() && it != packageName }
 
@@ -751,9 +774,43 @@ class MihomoVpnService : VpnService() {
         // 正好等于这里的 addAddress —— 之前写 172.19.0.1 导致两边不一致，
         // 内核 bind "cannot assign requested address"，TUN 静默失败但 UI 显示已连接。
         private const val GATEWAY_V4 = "198.18.0.1"
-        private const val GATEWAY_V6 = "fdfe:dcba:9876::1"
         private const val DNS_V4 = "198.18.0.2"
+
+        // IPv6 地址/DNS 常量保留备用：当前对齐 CMFA allowIpv6=false
+        // 默认不接管 v6（理由见 buildTun）。将来做「允许 IPv6」开关时，
+        // 打开即 addAddress(GATEWAY_V6, 126) + v6 路由 + addDnsServer(DNS_V6)，
+        // 且必须同步把内核 dns.ipv6 打开，两边不一致正是这次的 bug。
+        @Suppress("unused")
+        private const val GATEWAY_V6 = "fdfe:dcba:9876::1"
+        @Suppress("unused")
         private const val DNS_V6 = "fdfe:dcba:9876::2"
+
+        /**
+         * 私网 bypass 公网路由表，照抄 ClashMetaForAndroid 的
+         * bypass_private_route（service/src/main/res/values/arrays.xml）：
+         * 全 IPv4 空间减去私网/保留段后的显式路由集合。
+         */
+        private val BYPASS_PRIVATE_ROUTES = listOf(
+            "0.0.0.0/32", "1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6",
+            "8.0.0.0/7", "11.0.0.0/8", "12.0.0.0/6", "16.0.0.0/4",
+            "32.0.0.0/3", "64.0.0.0/3", "96.0.0.0/4", "112.0.0.0/5",
+            "120.0.0.0/6", "124.0.0.0/7", "126.0.0.0/8", "128.0.0.0/3",
+            "160.0.0.0/5", "168.0.0.0/8", "169.0.0.0/9", "169.128.0.0/10",
+            "169.192.0.0/11", "169.224.0.0/12", "169.240.0.0/13", "169.248.0.0/14",
+            "169.252.0.0/15", "169.255.0.0/16", "170.0.0.0/7", "172.0.0.0/12",
+            "172.32.0.0/11", "172.64.0.0/10", "172.128.0.0/9", "173.0.0.0/8",
+            "174.0.0.0/7", "176.0.0.0/4", "192.0.0.0/9", "192.128.0.0/11",
+            "192.160.0.0/13", "192.169.0.0/16", "192.170.0.0/15", "192.172.0.0/14",
+            "192.176.0.0/12", "192.192.0.0/10", "193.0.0.0/8", "194.0.0.0/7",
+            "196.0.0.0/6", "200.0.0.0/5", "208.0.0.0/4", "240.0.0.0/5",
+            "248.0.0.0/6", "252.0.0.0/7", "254.0.0.0/8", "255.0.0.0/9",
+            "255.128.0.0/10", "255.192.0.0/11", "255.224.0.0/12", "255.240.0.0/13",
+            "255.248.0.0/14", "255.252.0.0/15", "255.254.0.0/16", "255.255.0.0/17",
+            "255.255.128.0/18", "255.255.192.0/19", "255.255.224.0/20", "255.255.240.0/21",
+            "255.255.248.0/22", "255.255.252.0/23", "255.255.254.0/24", "255.255.255.0/25",
+            "255.255.255.128/26", "255.255.255.192/27", "255.255.255.224/28", "255.255.255.240/29",
+            "255.255.255.248/30", "255.255.255.252/31", "255.255.255.254/32",
+        )
 
         @Volatile
         var active: Boolean = false

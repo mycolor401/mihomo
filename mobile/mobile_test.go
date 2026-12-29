@@ -142,8 +142,8 @@ func TestBuildConfigStackFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildConfig: %v", err)
 	}
-	if tunOf(t, mustParse(t, out))["stack"] != "mixed" {
-		t.Errorf("空 stack 应回退到 mixed")
+	if tunOf(t, mustParse(t, out))["stack"] != "mips" {
+		t.Errorf("空 stack 应回退到 mips（CMFA 默认）")
 	}
 }
 

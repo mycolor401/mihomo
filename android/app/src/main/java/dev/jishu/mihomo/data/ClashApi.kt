@@ -11,9 +11,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
-import okhttp3.sse.EventSources
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 
 /**
@@ -22,7 +21,7 @@ import java.util.concurrent.TimeUnit
  * 端口由调用方传入（见 PortPicker）—— 不用固定 9090，避免和 Clash Meta 等
  * 占着默认端口的客户端冲突。
  */
-class ClashApi(private val secret: String, port: Int) {
+class ClashApi(private val secret: String, private val port: Int) {
 
     private val base = "http://127.0.0.1:$port"
 
@@ -54,21 +53,40 @@ class ClashApi(private val secret: String, port: Int) {
         }
     }.getOrNull()
 
+    /**
+     * 内核日志流。mihomo 的 /logs 是 WebSocket（hub/route getLogs），
+     * 不是 SSE —— 之前用 EventSource 连，握手永远失败，运行日志恒空。
+     * 鉴权照搬 request() 的 Authorization: Bearer 头（内核 auth 中间件
+     * 对 WebSocket 同样认这个头，也认 ?token=，用头不用把 secret 写进 URL）。
+     */
     fun logs(level: String = "info"): Flow<LogLine> = callbackFlow {
-        val listener = object : EventSourceListener() {
-            override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
-                val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return
+        val listener = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
                 val flag = runCatching { obj["type"]?.jsonPrimitive?.content }.getOrNull() ?: "info"
                 val payload = runCatching { obj["payload"]?.jsonPrimitive?.content }.getOrNull() ?: return
                 trySend(LogLine(level = flag, message = payload, time = System.currentTimeMillis()))
             }
 
-            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                // 与旧 SSE 行为一致：断了就关 flow，logLoop 靠 coreUp 边沿重连
+                close()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 close()
             }
         }
-        val source = EventSources.createFactory(client).newEventSource(request("/logs?level=$level"), listener)
-        awaitClose { source.cancel() }
+        val builder = Request.Builder().url("ws://127.0.0.1:$port/logs?level=$level")
+        if (secret.isNotEmpty()) builder.header("Authorization", "Bearer $secret")
+        // 长连接单独一个 client：ping 保活防中间层掐空闲连接；
+        // 不能复用上面 readTimeout=10s 的 client 语义
+        val wsClient = client.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+        val socket = wsClient.newWebSocket(builder.build(), listener)
+        awaitClose { socket.cancel() }
     }
 
     companion object {

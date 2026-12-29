@@ -300,7 +300,7 @@ fun SettingsScreen(
                             // 恢复推荐配置：一行说明 + 右侧按钮，不再占一整块
                             SettingsRow(
                                 title = "恢复推荐配置",
-                                subtitle = "Mixed 栈 · MTU 9000 · 日志信息级，保留当前分流",
+                                subtitle = "Mips 栈 · MTU 9000 · 日志信息级，保留当前分流",
                                 trailing = {
                                     SmallAction("恢复", primary = true, onClick = vm::applyAutoConfig)
                                 },
@@ -310,8 +310,9 @@ fun SettingsScreen(
                             // 一眼就能对上「这一行在改什么」
                             SettingChoiceRow(
                                 title = "TUN 栈",
-                                footer = "新设备上的兼容问题，换 Mixed 通常就好了",
+                                footer = "默认 Mips（Clash Meta 安卓版同款）；有兼容问题再换 Mixed / System",
                                 options = listOf(
+                                    "mips" to "Mips 推荐",
                                     "mixed" to "Mixed",
                                     "gvisor" to "gVisor",
                                     "system" to "System",

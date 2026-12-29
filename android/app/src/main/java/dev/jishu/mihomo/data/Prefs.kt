@@ -8,8 +8,9 @@ class Prefs(context: Context) {
 
     private val sp = context.applicationContext.getSharedPreferences("mihomo_prefs", Context.MODE_PRIVATE)
 
+    /** TUN 栈。默认 mips（ClashMetaForAndroid tunStackMode 默认、内核 TUN 默认栈）。 */
     var tunStack: String
-        get() = sp.getString(KEY_STACK, "mixed") ?: "mixed"
+        get() = sp.getString(KEY_STACK, "mips") ?: "mips"
         set(value) = sp.edit().putString(KEY_STACK, value).apply()
 
     /** DNS 预设："system"（默认，国内公共 DNS 明文）/ "doh"（国内 DoH 加密） */

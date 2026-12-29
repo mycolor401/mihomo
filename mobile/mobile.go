@@ -363,14 +363,23 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 	if _, ok := doc["log-level"]; !ok {
 		doc["log-level"] = "info"
 	}
-	if _, ok := doc["ipv6"]; !ok {
-		doc["ipv6"] = false
+	// 强制关 IPv6，对齐 ClashMetaForAndroid/FlClash 的 allowIpv6=false
+	// 默认：Android 侧 buildTun 不加 v6 地址/路由/DNS，v6 流量走系统
+	// 默认网络。订阅自带 ipv6: true 时若保留，内核 parseIPV6 会保留
+	// TUN inet6 地址、DNS 也解析 AAAA，两边不一致正是国内 App
+	// v6 直连挂死堆积的来源。将来做「允许 IPv6」开关时两边一起开。
+	if v, ok := doc["ipv6"].(bool); ok && v {
+		log.Warnln("[APP] ipv6 强制改为 false（对齐 CMFA allowIpv6=false，Android 侧不接管 v6）")
 	}
+	doc["ipv6"] = false
 
 	if tunFd > 0 {
 		stackName := stack
 		if stackName == "" {
-			stackName = "mixed"
+			// 默认 mips：ClashMetaForAndroid 的 tunStackMode 默认值，
+			// 也是内核 TUN 的默认栈（listener/parse.go）。mixed 是
+			// system+gVisor 混合，兼容问题更多，留作设置里手动切。
+			stackName = "mips"
 		}
 		tun := map[string]any{
 			"enable":                   true,
