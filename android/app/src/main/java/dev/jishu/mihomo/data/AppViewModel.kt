@@ -81,6 +81,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             testUrl = prefs.testUrl,
             autoUpdate = prefs.autoUpdate,
             autoStart = prefs.autoStart,
+            nodeOrder = parseNodeOrder(prefs.nodeOrder),
         )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -674,7 +675,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun activateProfile(id: String) {
-        viewModelScope.launch(Dispatchers.IO) { activateInternal(id) }
+        // 点的就是当前订阅：不重复校验/重载（代理页的机场胶囊点到已选中的那颗不算操作）
+        if (id == prefs.activeProfileId) return
+        viewModelScope.launch(Dispatchers.IO) {
+            // 切机场要做校验 + 重载内核/重启隧道，期间置 busy 让头部转圈、胶囊禁用，
+            // 避免连点两个机场导致两次重载并发
+            _state.update { it.copy(busy = true) }
+            try {
+                activateInternal(id)
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    /**
+     * 保存某个策略组的节点卡片自定义顺序（代理页长按拖拽排序）。
+     *
+     * 只记「顺序数组」，不记组里有哪些节点：订阅更新增减节点时，
+     * 已在顺序里的保留在前，新节点按原顺序补在后面（见 applyNodeOrder）。
+     */
+    fun reorderNodes(group: String, names: List<String>) {
+        if (group.isBlank() || names.isEmpty()) return
+        val current = _state.value.nodeOrder
+        if (current[group] == names) return
+        val updated = current + (group to names)
+        prefs.nodeOrder = encodeNodeOrder(updated)
+        _state.update { it.copy(nodeOrder = updated) }
     }
 
     /**

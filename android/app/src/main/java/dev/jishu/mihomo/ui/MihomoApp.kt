@@ -113,9 +113,13 @@ fun MihomoApp(
 
                     1 -> ProxiesScreen(
                         state = state,
+                        profiles = profiles,
+                        activeProfileId = activeId,
+                        onActivateProfile = vm::activateProfile,
                         onSelect = vm::select,
                         onTestAll = vm::testAll,
                         onTestNode = vm::testNode,
+                        onReorder = vm::reorderNodes,
                         onRefresh = vm::refreshAsync,
                     )
 

@@ -3,6 +3,9 @@ package dev.jishu.mihomo.data
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -246,6 +249,66 @@ internal fun JsonObject?.obj(key: String): JsonObject? =
 /** 整个 JSON 元素当对象用（API 返回值本身就是一个对象时）。 */
 internal fun JsonElement?.obj(): JsonObject? =
     runCatching { this?.jsonObject }.getOrNull()
+
+/* ---------- 节点卡片自定义顺序（代理页长按拖拽排序） ---------- */
+
+/**
+ * 解析持久化的节点自定义顺序（JSON 对象 {策略组名: [节点名…]}）。
+ *
+ * 没用分隔符拼接是因为节点名里常见 "|"、"｜"、emoji、空格，换什么分隔符都可能撞上。
+ * 任何解析失败（旧数据 / 手工改坏）都回落空表，不影响代理页正常展示。
+ */
+internal fun parseNodeOrder(raw: String?): Map<String, List<String>> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return runCatching {
+        val obj = JsonHolder.json.parseToJsonElement(raw).jsonObject
+        obj.mapNotNull { (group, el) ->
+            val names = runCatching { el.jsonArray.map { it.jsonPrimitive.content } }.getOrNull()
+            if (group.isBlank() || names.isNullOrEmpty()) null else group to names.distinct()
+        }.toMap()
+    }.getOrDefault(emptyMap())
+}
+
+/** 把节点自定义顺序编码成 JSON 字符串存进 Prefs。 */
+internal fun encodeNodeOrder(order: Map<String, List<String>>): String {
+    val obj = buildJsonObject {
+        order.forEach { (group, names) ->
+            if (group.isNotBlank() && names.isNotEmpty()) {
+                put(group, buildJsonArray { names.forEach { add(JsonPrimitive(it)) } })
+            }
+        }
+    }
+    return obj.toString()
+}
+
+/**
+ * 按自定义顺序重排一个策略组里的节点：
+ *  - 在顺序表里的节点按表里的先后排在最前；
+ *  - 不在表里的（新订阅新增的节点、或表里残留的已下架名）按原始顺序补在后面。
+ * 只调顺序，不增不减。
+ */
+internal fun applyNodeOrder(items: List<ProxyItem>, order: List<String>): List<ProxyItem> {
+    if (order.isEmpty() || items.size <= 1) return items
+    val byName = items.associateBy { it.name }
+    val out = ArrayList<ProxyItem>(items.size)
+    val used = HashSet<String>(items.size)
+    order.forEach { name ->
+        if (used.add(name)) byName[name]?.let { out.add(it) }
+    }
+    items.forEach { item ->
+        if (used.add(item.name)) out.add(item)
+    }
+    return out
+}
+
+/** 把 [from] 位置的元素挪到 [to] 位置；越界或原地不动直接返回原表。 */
+internal fun moveNodeOrder(names: List<String>, from: Int, to: Int): List<String> {
+    if (from !in names.indices || to !in names.indices || from == to) return names
+    val out = names.toMutableList()
+    val moved = out.removeAt(from)
+    out.add(to, moved)
+    return out
+}
 
 internal fun JsonObject?.arr(key: String): JsonArray? =
     runCatching { this?.get(key)?.jsonArray }.getOrNull()

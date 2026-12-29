@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,15 +57,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import dev.jishu.mihomo.data.ProfileMeta
 import dev.jishu.mihomo.data.ProxyGroup
 import dev.jishu.mihomo.data.ProxyItem
 import dev.jishu.mihomo.data.UiState
+import dev.jishu.mihomo.data.applyNodeOrder
 import dev.jishu.mihomo.data.effectiveGroupName
+import dev.jishu.mihomo.data.moveNodeOrder
 import dev.jishu.mihomo.data.orderGroups
 
 /**
@@ -79,9 +90,13 @@ import dev.jishu.mihomo.data.orderGroups
 @Composable
 fun ProxiesScreen(
     state: UiState,
+    profiles: List<ProfileMeta>,
+    activeProfileId: String?,
+    onActivateProfile: (String) -> Unit,
     onSelect: (String, String) -> Unit,
     onTestAll: () -> Unit,
     onTestNode: (String) -> Unit,
+    onReorder: (String, List<String>) -> Unit,
     onRefresh: () -> Unit,
 ) {
     // 分组顺序：实际生效的那组置顶，GLOBAL 沉到最后（规则模式下它不参与走向）
@@ -94,7 +109,9 @@ fun ProxiesScreen(
     // 默认展开实际生效的那组（规则模式下 = MATCH 指向的组）。
     // picked 是用户手动点的结果，"" 表示全收起；null 时跟着生效组走 ——
     // 换订阅 / 切模式后生效组变了，默认展开也跟着变。
-    var picked by remember(state.groups.isNotEmpty()) { mutableStateOf<String?>(null) }
+    // 换机场（activeProfileId 变化）也要清掉手动选中的组：不同机场组名常重名（如 PROXY、GLOBAL），
+    // 沿用旧选择可能落到新机场里同名但不相干的组上
+    var picked by remember(activeProfileId, state.groups.isNotEmpty()) { mutableStateOf<String?>(null) }
     // 换订阅后旧组名可能已不存在：不校验的话会拿一个不存在的组去筛节点，
     // 结果是「胶囊一个都没高亮 + 下面节点全空白」。空串是「全收起」，要保留。
     val groupNames = remember(ordered) { ordered.mapTo(HashSet()) { it.name } }
@@ -112,7 +129,7 @@ fun ProxiesScreen(
     val keyword = query.trim()
 
     // 搜索中：跨组平铺；不搜索：只铺当前展开那一组的节点
-    val rows = remember(ordered, expandedGroup, keyword) {
+    val rows = remember(ordered, expandedGroup, keyword, state.nodeOrder) {
         buildList {
             if (keyword.isNotEmpty()) {
                 // 用户找的是「某个名字的节点」，不该先去猜它在哪个组里。
@@ -120,7 +137,7 @@ fun ProxiesScreen(
                 // 按 节点名去重，避免同一张卡出现好几遍。
                 val seen = HashSet<String>()
                 ordered.forEach { group ->
-                    group.items
+                    applyNodeOrder(group.items, state.nodeOrder[group.name].orEmpty())
                         .filter { it.name.contains(keyword, ignoreCase = true) }
                         .forEach { item ->
                             if (seen.add(item.name)) add(TabRow.Match(group, item))
@@ -128,9 +145,26 @@ fun ProxiesScreen(
                 }
             } else {
                 val group = ordered.firstOrNull { it.name == expandedGroup } ?: return@buildList
-                group.items.forEach { add(TabRow.Node(group, it)) }
+                applyNodeOrder(group.items, state.nodeOrder[group.name].orEmpty())
+                    .forEach { add(TabRow.Node(group, it)) }
             }
         }
+    }
+
+    // 拖拽排序状态：正在拖的节点名 + 相对卡片原位的位移（像素）。
+    // 只在非搜索的节点网格里启用；各卡片位置放 snapshotStateMap，松手时做命中测试。
+    var dragName by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+    // 切组 / 切机场后旧坐标作废，避免命中到上一组的残留位置
+    LaunchedEffect(expandedGroup, activeProfileId) {
+        dragName = null
+        dragOffset = Offset.Zero
+        itemBounds.clear()
+    }
+    // 当前展开组按自定义顺序生效后的节点名顺序（松手时据此算新顺序）
+    val displayedNames = remember(rows, keyword) {
+        if (keyword.isEmpty()) rows.filterIsInstance<TabRow.Node>().map { it.item.name } else emptyList()
     }
 
     LazyVerticalGrid(
@@ -281,6 +315,18 @@ fun ProxiesScreen(
             }
         }
 
+        // 机场切换：订阅多于一个时直接在代理页切换，不用再跑去配置页点「启用」
+        if (profiles.size > 1 && keyword.isEmpty()) {
+            item(key = "profiles", span = { GridItemSpan(maxLineSpan) }) {
+                ProfileSwitcher(
+                    profiles = profiles,
+                    activeId = activeProfileId,
+                    enabled = !state.busy,
+                    onPick = onActivateProfile,
+                )
+            }
+        }
+
         // 分组横条：只写组名的小胶囊，横着排一行（搜索时让位给结果）。
         // 点哪个展开哪个，再点一次收起；默认展开的是实际生效的那组。
         if (ordered.isNotEmpty() && keyword.isEmpty()) {
@@ -303,7 +349,88 @@ fun ProxiesScreen(
             },
         ) { row ->
             // 展开/收起时节点块整体淡入淡出，位置变化也跟着动画走
-            Box(Modifier.animateItem()) {
+            val rowKey = when (row) {
+                is TabRow.Node -> "n:${row.group.name}:${row.item.name}"
+                is TabRow.Match -> "m:${row.group.name}:${row.item.name}"
+            }
+            val nodeName = when (row) {
+                is TabRow.Node -> row.item.name
+                is TabRow.Match -> row.item.name
+            }
+            // 只有非搜索态的节点卡片可拖：搜索结果是跨组平铺的，拖动换位没有明确落点
+            val canDrag = row is TabRow.Node && keyword.isEmpty()
+            val dragging = canDrag && dragName == nodeName
+            Box(
+                Modifier
+                    .animateItem()
+                    // 拖起来的卡片压在其他卡片上面、跟手平移并轻微放大；
+                    // 松手后 dragOffset 归零，卡片按新顺序落位
+                    .zIndex(if (dragging) 1f else 0f)
+                    .graphicsLayer {
+                        if (dragging) {
+                            translationX = dragOffset.x
+                            translationY = dragOffset.y
+                            scaleX = 1.05f
+                            scaleY = 1.05f
+                        }
+                    }
+                    .then(
+                        if (row is TabRow.Node && keyword.isEmpty()) {
+                            val groupName = row.group.name
+                            val dragItemName = row.item.name
+                            Modifier
+                                .onGloballyPositioned { coordinates ->
+                                    // 用 localToRoot + size 算根坐标矩形（不依赖 boundsInRoot 扩展函数）
+                                    val topLeft = coordinates.localToRoot(Offset.Zero)
+                                    val w = coordinates.size.width.toFloat()
+                                    val h = coordinates.size.height.toFloat()
+                                    itemBounds[rowKey] = Rect(topLeft.x, topLeft.y, topLeft.x + w, topLeft.y + h)
+                                }
+                                .pointerInput(groupName, dragItemName, displayedNames) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            dragName = dragItemName
+                                            dragOffset = Offset.Zero
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragOffset += dragAmount
+                                        },
+                                        onDragEnd = {
+                                            val name = dragName
+                                            val myBounds = itemBounds[rowKey]
+                                            if (name != null && myBounds != null) {
+                                                // 卡片中心跟手后的落点：落在哪张卡片范围内，就换到它的位置
+                                                val cx = myBounds.center.x + dragOffset.x
+                                                val cy = myBounds.center.y + dragOffset.y
+                                                val prefix = "n:$groupName:"
+                                                val target = displayedNames.firstOrNull { other ->
+                                                    if (other == name) return@firstOrNull false
+                                                    val r = itemBounds["$prefix$other"] ?: return@firstOrNull false
+                                                    r.contains(Offset(cx, cy))
+                                                }
+                                                if (target != null) {
+                                                    val from = displayedNames.indexOf(name)
+                                                    val to = displayedNames.indexOf(target)
+                                                    if (from >= 0 && to >= 0 && from != to) {
+                                                        onReorder(groupName, moveNodeOrder(displayedNames, from, to))
+                                                    }
+                                                }
+                                            }
+                                            dragName = null
+                                            dragOffset = Offset.Zero
+                                        },
+                                        onDragCancel = {
+                                            dragName = null
+                                            dragOffset = Offset.Zero
+                                        },
+                                    )
+                                }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
                 when (row) {
                     is TabRow.Node -> NodeCard(
                         item = row.item,
@@ -400,6 +527,76 @@ private fun GroupChips(
                 selected = group.name == selected,
                 onClick = { onPick(group.name) },
             )
+        }
+    }
+}
+
+/**
+ * 机场（订阅）切换条：和策略组胶囊同一种视觉语言，单独一行放在标题下面。
+ *
+ * 之前换机场只能去配置页找到对应订阅点「启用」，在代理页看到节点不满意想换一家
+ * 得来回两级页；现在所有已导入订阅平铺一行，点谁切谁。
+ * 切换中（state.busy）整条禁用，避免连点两个机场造成并发重载。
+ */
+@Composable
+private fun ProfileSwitcher(
+    profiles: List<ProfileMeta>,
+    activeId: String?,
+    enabled: Boolean,
+    onPick: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            "机场",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = scheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(8.dp))
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            rowItems(items = profiles, key = { it.id }) { profile ->
+                val active = profile.id == activeId
+                val bg by animateColorAsState(
+                    targetValue = if (active) scheme.primaryContainer.copy(alpha = 0.85f)
+                    else GlassSurface.copy(alpha = if (enabled) 1f else 0.5f),
+                    animationSpec = tween(180),
+                    label = "profileBg",
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (active) scheme.onPrimaryContainer
+                    else scheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.5f),
+                    animationSpec = tween(180),
+                    label = "profileFg",
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(bg)
+                        .border(
+                            width = if (active) 1.5.dp else 1.dp,
+                            color = if (active) scheme.primary.copy(alpha = 0.5f) else GlassBorder,
+                            shape = RoundedCornerShape(50),
+                        )
+                        .clickable(enabled = enabled && !active) { onPick(profile.id) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        profile.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

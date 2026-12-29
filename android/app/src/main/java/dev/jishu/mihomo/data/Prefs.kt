@@ -54,6 +54,14 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_MTU, 9000)
         set(value) = sp.edit().putInt(KEY_MTU, value).apply()
 
+    /**
+     * 节点卡片自定义顺序：JSON {策略组名: [节点名…]}，见 Proxies.kt 的
+     * parseNodeOrder / encodeNodeOrder。空串 = 全部保持订阅原始顺序。
+     */
+    var nodeOrder: String
+        get() = sp.getString(KEY_NODE_ORDER, "") ?: ""
+        set(value) = sp.edit().putString(KEY_NODE_ORDER, value).apply()
+
     var mode: String
         get() = sp.getString(KEY_MODE, "rule") ?: "rule"
         set(value) = sp.edit().putString(KEY_MODE, value).apply()
@@ -146,6 +154,7 @@ class Prefs(context: Context) {
 
         private const val KEY_STACK = "tun_stack"
         private const val KEY_MTU = "mtu"
+        private const val KEY_NODE_ORDER = "node_order"
         private const val KEY_MODE = "mode"
         private const val KEY_LOG_LEVEL = "log_level"
         private const val KEY_LOG_API = "log_level_api"

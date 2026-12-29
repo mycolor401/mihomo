@@ -155,4 +155,6 @@ data class UiState(
     val testUrl: String = "http://www.gstatic.com/generate_204",
     val autoUpdate: Boolean = true,
     val autoStart: Boolean = false,
+    /** 各策略组的节点卡片自定义顺序（代理页拖拽排序），结构见 Proxies.kt 的 parseNodeOrder */
+    val nodeOrder: Map<String, List<String>> = emptyMap(),
 )
