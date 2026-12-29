@@ -15,6 +15,10 @@ on:
       - "android/**"
       - "mobile/**"
       - ".github/workflows/android.yml"
+      - ".github/check-16kb.sh"
+      - "go.mod"
+      - "go.sum"
+      - "**/*.go"
 
 permissions:
   contents: write
@@ -26,6 +30,9 @@ concurrency:
 env:
   STEPLOG: /tmp/steps.log
   GO_VERSION: "1.26"
+  # 固定 x/mobile 版本：@latest 会把 x/sys、x/net、x/crypto 拉到远高于
+  # mihomo go.mod 锁定的版本，属无意升级。升级时手动改这一处并验 CI。
+  XMOBILE_VERSION: "v0.0.0-20261210021432-8278c22f72ca"
   ABIS: "android/arm64"
 
 jobs:
@@ -48,16 +55,19 @@ jobs:
       - name: go vet
         run: |
           echo "STEP go-vet $(date -u +%T)" >> $STEPLOG
+          set -o pipefail
           go vet ./mobile/... 2>&1 | tee /tmp/vet.log
 
       - name: go test (绑定层)
         run: |
           echo "STEP go-test $(date -u +%T)" >> $STEPLOG
-          go test -count=1 -v ./mobile/... 2>&1 | tee /tmp/gotest.log
+          set -o pipefail
+          go test -tags "cmfa with_gvisor" -count=1 -v ./mobile/... 2>&1 | tee /tmp/gotest.log
 
       - name: go build (整包编译)
         run: |
           echo "STEP go-build $(date -u +%T)" >> $STEPLOG
+          set -o pipefail
           go build ./... 2>&1 | tee /tmp/gobuild.log
 
       - name: Publish failure log
@@ -129,13 +139,11 @@ jobs:
           SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
           NDK_DIR=$(ls -d "$SDK"/ndk/28.* 2>/dev/null | sort -V | tail -1 || true)
           if [ -z "$NDK_DIR" ]; then
-            NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
-          fi
-          if [ -z "$NDK_DIR" ]; then
             echo "未预装 NDK r28，安装 r28 ..."
             printf 'y\n%.0s' $(seq 1 60) | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
             "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" 2>&1 | tee /tmp/ndk-install.log || true
-            NDK_DIR=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+            NDK_DIR="$SDK/ndk/28.2.13676358"
+            [ -d "$NDK_DIR" ] || NDK_DIR=""
           fi
           [ -n "$NDK_DIR" ] || { echo "NDK 不可用"; exit 1; }
 
@@ -147,8 +155,8 @@ jobs:
         run: |
           echo "STEP gomobile-install $(date -u +%T)" >> $STEPLOG
           set -o pipefail
-          go install golang.org/x/mobile/cmd/gomobile@latest 2>&1 | tee /tmp/gomobile-install.log
-          go install golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee -a /tmp/gomobile-install.log
+          go install golang.org/x/mobile/cmd/gomobile@${{ env.XMOBILE_VERSION }} 2>&1 | tee /tmp/gomobile-install.log
+          go install golang.org/x/mobile/cmd/gobind@${{ env.XMOBILE_VERSION }} 2>&1 | tee -a /tmp/gomobile-install.log
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           # GOFLAGS 按空格切分，带空格的 -ldflags=-s -w 会被拆坏，这里只放合法 build flag
           go env -w GOFLAGS="-mod=mod -trimpath"
@@ -157,7 +165,7 @@ jobs:
         run: |
           echo "STEP go-get-tool $(date -u +%T)" >> $STEPLOG
           set -o pipefail
-          go get -tool golang.org/x/mobile/cmd/gobind@latest 2>&1 | tee /tmp/goget.log
+          go get -tool golang.org/x/mobile/cmd/gobind@${{ env.XMOBILE_VERSION }} 2>&1 | tee /tmp/goget.log
           grep -n "^tool " go.mod || true
 
       - name: Build core AAR (arm64)
@@ -292,7 +300,7 @@ jobs:
             # APK 里所有 .so 都要 16KB 对齐（不只内核，第三方库也算）
             rm -rf /tmp/apkso && mkdir -p /tmp/apkso
             unzip -q -o "$APK" 'lib/*/*.so' -d /tmp/apkso || true
-            find /tmp/apkso -name '*.so' -print0 | xargs -0 -r bash .github/check-16kb.sh
+            find /tmp/apkso -name '*.so' -print0 | xargs -0 bash .github/check-16kb.sh
           done
 
           echo "ABI 集合:$ABIS"
