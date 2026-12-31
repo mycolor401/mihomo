@@ -4,6 +4,42 @@
 「这一版的变化」位置（占位标记是 `.github/release-template.md` 里的 `<!-- CHANGELOG -->`）。
 标题可写 tag 全名（`## v2.0.9-android`），也可写简写（`## 2.0.9`）。
 
+## v2.0.33-android
+- **修「规则模式有些 App 没网」：fake-ip 映射与节点选择不再随内核重启丢失**
+  - 根因：`profile.store-fake-ip` 此前没开（内核默认 false）。fake-ip 内存池只有
+    1000 条，用满就顶掉旧映射；而且内核每次重启（切全局/规则、改 TUN 栈/MTU/DNS、
+    换订阅、geo 更新、换网重建、进程重建）整个池都会清零。App 侧还缓存着旧假 IP
+    的进程（后台常驻、推送通道、长连接重连）再连过来时内核查不到对应域名，
+    直接报 `fake DNS record missing` —— 看起来就是某些 App 莫名没网，直到它
+    自己重新解析一次 DNS 才恢复
+  - 现在 `buildConfig` 强制写入 `profile.store-fake-ip: true`（映射落盘 cache.db，
+    不再受 1000 条上限约束）与 `profile.store-selected: true`（订阅把两项关掉
+    也会纠正）：重启后仍记得用户选的节点，不会回落到组里第一个未必能通的节点
+- **默认开启域名嗅探（HTTP / TLS / QUIC）**
+  - 很多国内 App 用 HTTPDNS/自研解析直接连 IP，内核拿不到域名就只能按 IP 规则
+    匹配；订阅若以 GEOSITE/DOMAIN 这类域名规则为主，这些连接会掉到 MATCH 进代理，
+    被目标站点按境外 IP 拒绝就表现成「规则模式没网」。嗅探出 SNI/Host 后即可按
+    域名规则正确分流
+  - 订阅已自带并启用的 sniff 配置原样保留，不覆盖；默认补 `parse-pure-ip`、
+    `force-dns-mapping`、`override-destination`
+- **geo 数据下载更不容易失败**
+  - geoip.metadb 有 8.6MB：代理下载超时 45s→120s、直连 180s→300s，重试 3 轮→4 轮，
+    慢网/机场限速下不会每次都在下载中途超时；geo 数据缺一个就会剥掉对应
+    GEOIP/GEOSITE 规则（分流失效的另一来源）
+  - 代理端口改为优先问内核 `/configs` 实际监听的 mixed-port（与检查更新同口径），
+    避免设置端口被别的客户端占用时下载一直打空端口
+- **fake-ip-filter 补充**：`localhost.sec.qq.com`、`+.market.xiaomi.com`
+- **新增开机自动检测新版本弹窗（没新版不弹）**
+  - 启动时静默检查 GitHub Release：只有真的发现新版本才弹出提示（显示当前版本与新版本号）；
+    已是最新、没网或检查失败都不弹，也不会在设置页显示错误。静默检查失败会隔 6 秒再试一次，
+    避免刚开机网络/内核还没就绪时漏掉新版本
+  - 弹窗里可直接「立即更新」下载并显示进度；下载中可「取消下载」或「隐藏」让下载在后台继续；
+    下载完成点「立即安装」拉起系统安装器（没有安装权限会先跳授权页）；下载失败可「重试」；
+    点「稍后」关闭后，设置页版本行的「发现新版本」入口与下载/安装状态仍保留
+  - 设置页手动「检查更新」保持原样：检查中显示「检查中…」，失败显示按通道汇总的原因；
+    手动查到新版本也会弹出同一个更新弹窗
+- 单测：新增 `TestBuildConfigForcesProfilePersistence`、`TestBuildConfigSnifferDefaults`
+
 ## v2.0.32-android
 - **代理页：直接切机场 + 节点卡片长按拖拽排序**
   - 订阅多于一个时，标题下方出现「机场」胶囊条，点一下直接切换订阅并重载，

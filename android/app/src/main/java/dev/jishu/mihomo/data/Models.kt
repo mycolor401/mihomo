@@ -137,6 +137,8 @@ data class UiState(
     val updateError: String? = null,
     /** 自更新：正在检查新版本（按钮置灰显示「检查中…」） */
     val updateChecking: Boolean = false,
+    /** 自更新：发现新版本后弹窗提示（用户点「稍后/隐藏」后置 false，设置页入口保留） */
+    val updateDialog: Boolean = false,
     /** 生效中的分流规则（来自内核 /rules），按真实顺序 */
     val rules: List<RuleItem> = emptyList(),
     /** 正在测速的节点名：驱动延迟胶囊的进行中动效，空集表示没有在测 */

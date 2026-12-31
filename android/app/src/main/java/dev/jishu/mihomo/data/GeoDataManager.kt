@@ -56,7 +56,7 @@ object GeoDataManager {
      * 失败。退避几轮等内核起来再走代理，成功率比单次直连高得多。
      * 全部失败也不致命 —— 下次启动还会再试，规则剥离只是临时措施。
      */
-    private val RETRY_DELAYS_MS = longArrayOf(0L, 10_000L, 30_000L)
+    private val RETRY_DELAYS_MS = longArrayOf(0L, 10_000L, 30_000L, 60_000L)
 
     /**
      * 进程级单飞锁：启动时与连接成功后都可能触发 ensure，
@@ -67,10 +67,12 @@ object GeoDataManager {
 
     private val directHttp = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         // callTimeout 是整次请求的总上限：readTimeout 只管单次读停滞，
-        // 细水长流式地慢速传输能拖无限久，把重试节奏和 IO 线程一起拖死
-        .callTimeout(180, TimeUnit.SECONDS)
+        // 细水长流式地慢速传输能拖无限久，把重试节奏和 IO 线程一起拖死。
+        // geoip.metadb 有 8.6MB：原来 180 秒要求 >48KB/s 才下得完，
+        // 给了 300 秒（>29KB/s 即可）避免慢网下反复超时永远缺 geo 数据。
+        .callTimeout(300, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -79,8 +81,11 @@ object GeoDataManager {
         OkHttpClient.Builder()
             .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", mixedPort)))
             .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .callTimeout(45, TimeUnit.SECONDS)
+            // geoip.metadb 8.6MB / geosite.dat 4.4MB，45 秒要求 >190KB/s 才下得完，
+            // 机场限速或晚高峰经常卡在 100KB/s 左右 → 永远超时失败 → GEOIP/GEOSITE
+            // 规则被剥掉、规则模式分流失效。放宽到 120 秒（>72KB/s 即可）。
+            .readTimeout(90, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
 

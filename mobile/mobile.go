@@ -472,6 +472,9 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 	// 「最快」未必是真最快。订阅关掉也强制打开，这是本地偏好。
 	doc["unified-delay"] = true
 
+	// 节点选中记录与 fake-ip 映射必须持久化（见 ensureProfile）。
+	ensureProfile(doc)
+
 	if tunFd > 0 {
 		// 默认 mips：内核 TUN 的默认栈，也是设置里的推荐项。mixed 是
 		// system+gVisor 混合，兼容问题更多，留作设置里手动切。
@@ -530,6 +533,9 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 	// 关键：把「有节点但没分组」的配置补全，否则客户端看不到任何可选节点
 	ensureGroups(doc)
 	sanitizeGroups(doc)
+
+	// 默认打开域名嗅探：HTTPDNS / 直连 IP 的 App 也能按域名规则分流。
+	ensureSniffer(doc)
 
 	// geo 数据统一走 metadb：App 侧 GeoDataManager 只下载 geoip.metadb +
 	// GeoSite.dat，不下载 GeoIP.dat。订阅若带 geodata-mode: true，内核会去找
@@ -591,11 +597,11 @@ func buildConfig(raw []byte, tunFd int32, stack string, mtu int32, secret string
 // 中间层 * 匹配一层（如 time.*.com、+.stun.*.*）。
 var defaultFakeIPFilter = []string{
 	"*.lan", "*.local", "*.localdomain", "*.localhost", "localhost",
-	"localhost.ptlogin2.qq.com", "localhost.work.weixin.qq.com",
+	"localhost.ptlogin2.qq.com", "localhost.sec.qq.com", "localhost.work.weixin.qq.com",
 	"dns.msftncsi.com", "+.msftncsi.com", "*.msftconnecttest.com",
 	"connectivitycheck.gstatic.com", "connectivitycheck.android.com",
 	"connectivitycheck.platform.hicloud.com", "connect.rom.miui.com",
-	"wifi.vivo.com.cn",
+	"wifi.vivo.com.cn", "+.market.xiaomi.com",
 	"time.*.com", "ntp.*.com",
 	"+.stun.*.*", "+.stun.*.*.*", "+.stun.*.*.*.*",
 }
@@ -1383,4 +1389,83 @@ func injectRejectRules(doc map[string]any) {
 	}
 	head = append(head, rules...)
 	doc["rules"] = head
+}
+
+// ensureProfile 强制开启「记住选中节点」与「fake-ip 映射持久化」。
+//
+// 这两项是 App 在 Android 上稳定运行的前提，不能让订阅里的 profile 段关掉：
+//
+//   - store-selected：记住每个策略组手动选的节点。关闭后内核每次重载/重启
+//     都回落到组里第一个节点 —— 那个节点常常是机场列表里最上面、未必能通的
+//     节点。规则模式下 MATCH 指向的组恰好选中它时，只有被直连规则覆盖的
+//     App 还能上网，其余全部超时。
+//   - store-fake-ip：把 fake-ip 映射落盘（cache.db），同时取消内存池 1000 条
+//     上限。默认 false 时有两个坑：① 进程启动后用满 1000 个域名就开始顶掉
+//     旧映射；② 内核每次重启（切模式 / 改设置 / 换订阅 / 换网重建 / 进程重建）
+//     整个 pool 清零。App 侧缓存了旧假 IP 的连接（后台常驻、推送通道、长连接
+//     重连）再来时内核只认得出 198.18 段却查不到对应域名，直接报
+//     「fake DNS record missing」—— 表现就是某些 App 莫名没网，直到它自己
+//     重新走一遍 DNS 才恢复。
+func ensureProfile(doc map[string]any) {
+	raw, ok := doc["profile"].(map[string]any)
+	if !ok || raw == nil {
+		raw = map[string]any{}
+	}
+	if v, ok := raw["store-selected"].(bool); ok && !v {
+		log.Warnln("[APP] profile.store-selected 被订阅关闭，强制改为 true")
+	}
+	if v, ok := raw["store-fake-ip"].(bool); ok && !v {
+		log.Warnln("[APP] profile.store-fake-ip 被订阅关闭，强制改为 true")
+	}
+	raw["store-selected"] = true
+	raw["store-fake-ip"] = true
+	doc["profile"] = raw
+}
+
+// hasSnifferConfig 判断订阅是否已经给了可用的嗅探协议配置。
+func hasSnifferConfig(raw map[string]any) bool {
+	if sniff, ok := raw["sniff"].(map[string]any); ok && len(sniff) > 0 {
+		return true
+	}
+	if list, ok := raw["sniffing"].([]any); ok && len(list) > 0 {
+		return true
+	}
+	return false
+}
+
+// ensureSniffer 在订阅没有启用嗅探时补一套默认配置（HTTP / TLS / QUIC）。
+//
+// 为什么：很多国内 App 走 HTTPDNS 或自研解析，解析完直接拿 IP 连接，TUN 里
+// 看不到域名，规则引擎只能拿 IP 去匹配。订阅若以域名规则（GEOSITE / DOMAIN /
+// RULE-SET）为主，这些连接就会掉到 MATCH 被送进代理；目标站点按境外 IP 拒绝
+// 或风控时，表现就是「规则模式某些 App 没网」。嗅探出 TLS SNI / HTTP Host 后
+// 先按域名规则分流，该直连的直连、该代理的代理。
+//
+// 订阅已自带并启用（enable: true 且给了 sniff/sniffing）时原样保留，不覆盖。
+func ensureSniffer(doc map[string]any) {
+	raw, ok := doc["sniffer"].(map[string]any)
+	if !ok || raw == nil {
+		raw = map[string]any{}
+	}
+	if en, _ := raw["enable"].(bool); en && hasSnifferConfig(raw) {
+		return
+	}
+	raw["enable"] = true
+	for k, v := range map[string]any{
+		"force-dns-mapping":     true,
+		"parse-pure-ip":         true,
+		"override-destination":  true,
+	} {
+		if _, exists := raw[k]; !exists {
+			raw[k] = v
+		}
+	}
+	if !hasSnifferConfig(raw) {
+		raw["sniff"] = map[string]any{
+			"HTTP": map[string]any{"ports": []string{"80", "8080-8880"}},
+			"TLS":  map[string]any{"ports": []string{"443", "8443"}},
+			"QUIC": map[string]any{"ports": []string{"443", "8443"}},
+		}
+	}
+	doc["sniffer"] = raw
 }

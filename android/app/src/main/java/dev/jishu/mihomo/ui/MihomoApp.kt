@@ -156,6 +156,11 @@ fun MihomoApp(
                 onBack = { showRules = false },
             )
         }
+
+        // 开机自动检测到新版本时的弹窗：没新版不会走到这里
+        if (state.updateDialog && state.updateVersion != null) {
+            UpdateDialog(vm = vm, state = state)
+        }
     }
 
     if (showLogs) {

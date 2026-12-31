@@ -761,3 +761,88 @@ func TestInitAndTrimMemory(t *testing.T) {
 	}
 	TrimMemory()
 }
+
+// 订阅关掉 profile.store-selected / store-fake-ip 也要强制打开：
+// 前者保证重载/重启后仍用用户选的节点，后者保证旧 fake-ip 映射不被清空/顶掉。
+func TestBuildConfigForcesProfilePersistence(t *testing.T) {
+	withGeoHome(t)
+	raw := []byte("profile:\n  store-selected: false\n  store-fake-ip: false\n")
+	out, err := buildConfig(raw, 0, "", 0, "", SplitOff, "", "", "")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	prof, ok := mustParse(t, out)["profile"].(map[string]any)
+	if !ok {
+		t.Fatal("输出缺少 profile 段")
+	}
+	if prof["store-selected"] != true {
+		t.Errorf("store-selected 应被强制为 true，实际 %v", prof["store-selected"])
+	}
+	if prof["store-fake-ip"] != true {
+		t.Errorf("store-fake-ip 应被强制为 true，实际 %v", prof["store-fake-ip"])
+	}
+
+	// 订阅完全没写 profile 时也要显式写出来
+	out2, err := buildConfig([]byte("proxies: []\n"), 0, "", 0, "", SplitOff, "", "", "")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	prof2, ok := mustParse(t, out2)["profile"].(map[string]any)
+	if !ok {
+		t.Fatal("缺省配置也应注入 profile 段")
+	}
+	if prof2["store-fake-ip"] != true || prof2["store-selected"] != true {
+		t.Errorf("缺省应写入两个持久化开关，实际 %v", prof2)
+	}
+}
+
+// 订阅未启用嗅探时补一套默认 HTTP/TLS/QUIC 嗅探；订阅自带了不覆盖。
+func TestBuildConfigSnifferDefaults(t *testing.T) {
+	withGeoHome(t)
+	out, err := buildConfig([]byte("proxies: []\n"), 0, "", 0, "", SplitOff, "", "", "")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	sn, ok := mustParse(t, out)["sniffer"].(map[string]any)
+	if !ok {
+		t.Fatal("缺省应注入 sniffer 段")
+	}
+	if sn["enable"] != true {
+		t.Errorf("sniffer.enable 应为 true，实际 %v", sn["enable"])
+	}
+	if sn["parse-pure-ip"] != true {
+		t.Errorf("sniffer.parse-pure-ip 应为 true，实际 %v", sn["parse-pure-ip"])
+	}
+	if sn["force-dns-mapping"] != true {
+		t.Errorf("sniffer.force-dns-mapping 应为 true，实际 %v", sn["force-dns-mapping"])
+	}
+	sniff, ok := sn["sniff"].(map[string]any)
+	if !ok {
+		t.Fatal("缺省 sniffer 应带 sniff 协议表")
+	}
+	for _, proto := range []string{"HTTP", "TLS", "QUIC"} {
+		if _, exists := sniff[proto]; !exists {
+			t.Errorf("缺省 sniff 缺少协议 %s", proto)
+		}
+	}
+
+	custom := []byte("sniffer:\n  enable: true\n  sniff:\n    TLS:\n      ports: [\"443\"]\n")
+	out2, err := buildConfig(custom, 0, "", 0, "", SplitOff, "", "", "")
+	if err != nil {
+		t.Fatalf("buildConfig: %v", err)
+	}
+	sn2, ok := mustParse(t, out2)["sniffer"].(map[string]any)
+	if !ok {
+		t.Fatal("输出缺少 sniffer 段")
+	}
+	if sn2["enable"] != true {
+		t.Errorf("订阅已启用的 sniffer 应保留 enable=true，实际 %v", sn2["enable"])
+	}
+	sniff2, _ := sn2["sniff"].(map[string]any)
+	if _, hasHTTP := sniff2["HTTP"]; hasHTTP {
+		t.Error("不应覆盖订阅自带的 sniffer.sniff")
+	}
+	if _, hasTLS := sniff2["TLS"]; !hasTLS {
+		t.Error("订阅自带的 TLS 嗅探配置不应丢失")
+	}
+}

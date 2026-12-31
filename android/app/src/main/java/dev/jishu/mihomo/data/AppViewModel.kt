@@ -169,8 +169,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { bootWatchdog() }
         // geo 数据（GeoSite.dat / geoip.metadb）：缺失时 GEOIP/GEOSITE 规则会被剥掉
         viewModelScope.launch { ensureGeoData() }
-        // 自更新检查：发现新版本在设置页提示
-        viewModelScope.launch { checkUpdate() }
+        // 自更新检查：开机静默检查，只有发现新版本才弹窗；没新版/检查失败都不打扰
+        viewModelScope.launch { checkUpdate(silent = true) }
     }
 
     /** 若 CORE_BOOT_TIMEOUT 后内核仍未就绪，给出明确错误而不是一直转。 */
@@ -771,9 +771,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 传 lambda 让 geo 下载每轮重读 mixed-port 并优先走内核代理
         // （直连 GitHub 国内大概率失败）；内核还没起来时第一轮会快速失败，
         // GeoDataManager 内部退避重试等它起来。ensure 自带单飞，
-        // 启动时和连接成功后重复触发也只会真跑一份
-        val downloaded = runCatching { GeoDataManager.ensure(home) { prefs.mixedPort } }
-            .getOrDefault(false)
+        // 启动时和连接成功后重复触发也只会真跑一份。
+        //
+        // 端口优先问内核 /configs 实际在听的那个：prefs.mixedPort 只是设置值，
+        // 万一被别的客户端占着没绑上（比如 FlClash 也用 7890），拿它下载会
+        // 一直打到空端口，只能死等直连 —— 国内直连 GitHub 基本下不下来，
+        // geo 数据长期缺失 → GEOIP/GEOSITE 规则被剥掉 → 规则模式分流失效。
+        val downloaded = runCatching {
+            GeoDataManager.ensure(home) {
+                runCatching { api().call("/configs").obj()?.int("mixed-port") }
+                    .getOrNull() ?: prefs.mixedPort
+            }
+        }.getOrDefault(false)
         if (!downloaded) return@withContext
 
         // 三种状态分别处理：
@@ -895,27 +904,56 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 以为按钮坏了。现在检查期间置 updateChecking（按钮变「检查中…」），
      * 失败把按通道汇总的原因写进 updateError 显示出来。
      */
-    fun checkUpdate() {
+    fun checkUpdate(silent: Boolean = false) {
         if (_state.value.updateChecking) return
         _state.update { it.copy(updateChecking = true, updateError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val proxyPort = runCatching { api().call("/configs").obj()?.int("mixed-port") }.getOrNull()
-                ?: prefs.mixedPort
-            val result = runCatching { UpdateChecker.latest(proxyPort) }
-                .getOrElse { Result.failure(it) }
+            var result = fetchLatestReleaseInfo()
+            // 开机自动检查时网络/内核可能还没就绪：静默检查失败后再等 6 秒重试一次，
+            // 仍失败就当作「这次没查到」，不弹窗也不把错误写在设置页
+            if (silent && result.isFailure) {
+                delay(6000)
+                result = fetchLatestReleaseInfo()
+            }
             result.onSuccess { latest ->
                 val current = currentVersionName()
                 if (current.isBlank() || !UpdateChecker.isNewer(latest.version, current)) {
-                    _state.update { it.copy(updateVersion = null, updateError = null, updateChecking = false) }
+                    _state.update {
+                        it.copy(updateVersion = null, updateError = null, updateChecking = false, updateDialog = false)
+                    }
                 } else {
-                    _state.update { it.copy(updateVersion = latest.version, updateError = null, updateChecking = false) }
+                    // 发现新版本才弹窗；手动检查与开机自动检查同一条路径
+                    _state.update {
+                        it.copy(
+                            updateVersion = latest.version,
+                            updateError = null,
+                            updateChecking = false,
+                            updateDialog = true,
+                        )
+                    }
                 }
             }.onFailure { t ->
-                _state.update {
-                    it.copy(updateChecking = false, updateError = "检查更新失败：${t.message ?: "网络异常"}")
+                if (silent) {
+                    _state.update { it.copy(updateChecking = false, updateError = null) }
+                } else {
+                    _state.update {
+                        it.copy(updateChecking = false, updateError = "检查更新失败：${t.message ?: "网络异常"}")
+                    }
                 }
             }
         }
+    }
+
+    /** 查最新 Release：端口优先用内核实际 mixed-port，读不到再退回设置值。 */
+    private suspend fun fetchLatestReleaseInfo(): Result<UpdateChecker.ReleaseInfo> {
+        val proxyPort = runCatching { api().call("/configs").obj()?.int("mixed-port") }.getOrNull()
+            ?: prefs.mixedPort
+        return runCatching { UpdateChecker.latest(proxyPort) }.getOrElse { Result.failure(it) }
+    }
+
+    /** 关掉新版本弹窗（设置页的「发现新版本」入口与下载进度不受影响）。 */
+    fun dismissUpdateDialog() {
+        _state.update { it.copy(updateDialog = false) }
     }
 
     /** 下载新版本 APK。下载完成后 state.updateApkPath 非空，UI 据此提示安装。 */
@@ -980,7 +1018,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 用户点了「取消更新」或安装完，清掉状态。 */
     fun dismissUpdate() {
         _state.update {
-            it.copy(updateVersion = null, updateProgress = null, updateApkPath = null, updateError = null)
+            it.copy(
+                updateVersion = null,
+                updateProgress = null,
+                updateApkPath = null,
+                updateError = null,
+                updateDialog = false,
+            )
         }
     }
 
